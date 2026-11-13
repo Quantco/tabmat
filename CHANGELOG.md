@@ -13,6 +13,7 @@ https://semver.org/spec/v2.0.0.html. The most important bits are:
 **Other changes:**
 
 - [`tabmat.CategoricalMatrix`][tabmat.CategoricalMatrix] validates indices passed together with `categories` with NumPy's `min` and `max` instead of Python's built-in functions, which makes construction faster for large inputs.
+- The dense sandwich product (`tabmat.crabmat.dense.dense_sandwich`, including its centered variant) is now written in Rust as well. The blocked algorithm is unchanged; its register tile uses the `pulp` crate (portable SIMD with runtime dispatch), the k-parallel mode sums per-thread partial results instead of using atomic adds, so results no longer depend on thread timing, row and column index arrays are validated against the shape of the matrix, and a non-contiguous `X` is read in place instead of being rejected.
 - The categorical kernels (`tabmat.crabmat.categorical`) are now written in Rust (PyO3 + rayon) instead of Cython + C++, as the first step of moving the compiled kernels to Rust. Their results are unchanged, except that an out-of-range row, column or category index now raises `IndexError` instead of reading out of bounds; the kernels live in the extension module `tabmat.crabmat` (built to hold every Rust kernel family as a submodule, sharing one thread pool). Building from source now requires a Rust toolchain (`cargo`) in addition to a C++ compiler. The number of threads follows `RAYON_NUM_THREADS`, falling back to `OMP_NUM_THREADS` and then to the number of cores.
 
 ## 4.3.2 - 2026-11-20
