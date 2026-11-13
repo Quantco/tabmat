@@ -19,7 +19,8 @@
 //! the kernel does only a few operations per entry, where a separate pass over
 //! the whole array was measured to cost 20% of the memory traffic; and as a
 //! bounds check in the loop when the index is part of the data stream the loop
-//! reads anyway (the categories of a categorical matrix). Where a kernel
+//! reads anyway (the indices of a sparse matrix, the categories of a
+//! categorical matrix). Where a kernel
 //! needs `unsafe`, it is only for the unchecked loads that follow such a
 //! validation, each with a `SAFETY` comment naming it.
 //!
@@ -39,6 +40,7 @@
 
 pub mod categorical;
 pub mod dense;
+pub mod sparse;
 
 use std::convert::Infallible;
 use std::ops::{Add, AddAssign, Mul, Range, Sub};
@@ -441,6 +443,21 @@ pub fn dot_lanes_at<F: SimdFloat, C: Center<F>, const N: usize, const SQUARE: bo
     sums
 }
 
+/// `y += a * x` over the whole slices: the inner loop of the sparse x dense
+/// sandwich.
+#[inline(always)]
+pub fn axpy<S: Simd, F: SimdFloat>(simd: S, a: F, x: &[F], y: &mut [F]) {
+    let (xv, xt) = F::as_simd::<S>(x);
+    let (yv, yt) = F::as_mut_simd::<S>(y);
+    let av = F::splat(simd, a);
+    for (y, &x) in yv.iter_mut().zip(xv) {
+        *y = F::mul_add(simd, av, x, *y);
+    }
+    for (y, &x) in yt.iter_mut().zip(xt) {
+        *y += a * x;
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Index validation
 // ---------------------------------------------------------------------------
@@ -750,6 +767,18 @@ impl<'a, F: Float> Centered<'a, F> {
             None => rows.pack(lane, (), dst),
         }
     }
+
+    /// Element `(row, col)` of `X` without a bounds check.
+    ///
+    /// # Safety
+    /// `row < nrows()` and `col < ncols()`. The kernels rely on having
+    /// validated their index arrays ([`check_indices`]) so that their inner
+    /// loops are plain loads.
+    #[inline(always)]
+    pub unsafe fn get(&self, row: usize, col: usize) -> F {
+        debug_assert!(row < self.nrows() && col < self.ncols());
+        unsafe { *self.x.uget((row, col)) }
+    }
 }
 
 /// Copies the lower triangle of the square matrix `a` into its upper one.
@@ -794,14 +823,14 @@ pub fn mirror_lower_triangle<F: Float>(a: ArrayViewMut2<'_, F>) {
 // Block plans and panels
 // ---------------------------------------------------------------------------
 //
-// The blocked kernels (the dense sandwich and the dense matrix-vector
-// products) are written as separate stages: a walk over a plan of [`Blocks`],
-// which fixes the order of the blocks and which level of the walk the threads
-// split ([`for_each`]); a packing stage, which makes the dense operand of one
-// block contiguous ([`Indices::pack`]); and the arithmetic kernel,
-// which only ever sees slices. The order in which the blocks contribute to an
-// entry of the result is fixed by the plan and the split, so the results are
-// deterministic for a given thread count.
+// The blocked kernels (the dense sandwich, the sparse x dense sandwich and
+// the dense matrix-vector products) are written as separate stages: a walk
+// over a plan of [`Blocks`], which fixes the order of the blocks and which
+// level of the walk the threads split ([`for_each`]); a packing stage, which
+// makes the dense operand of one block contiguous ([`Indices::pack`]); and
+// the arithmetic kernel, which only ever sees slices. The order in which the
+// blocks contribute to an entry of the result is fixed by the plan and the
+// split, so the results are deterministic for a given thread count.
 
 /// The block plan of one axis: the index range `start..end` cut into
 /// consecutive blocks of `step` indices, the last one possibly shorter.
@@ -1250,6 +1279,9 @@ mod tests {
                     let (x1, c1, a1) = ([xs[2]], [per_lane[2]], [a[2]]);
                     check_lanes::<S, _, 1, false>(simd, x1, c1, |_, _| c1[0], a1, &w);
                     check_lanes::<S, _, 1, true>(simd, x1, [per_entry], entry_c, a1, &w);
+                    let mut y = w.clone();
+                    axpy(simd, 1.5, xs[0], &mut y);
+                    assert!((0..n).all(|k| (y[k] - (w[k] + 1.5 * xs[0][k])).abs() < 1e-12));
                 }
             }
         }
