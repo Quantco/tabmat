@@ -375,9 +375,9 @@ class CategoricalMatrix(MatrixBase):
         if categories is not None:
             self.categories = categories
             indices = np.nan_to_num(cat_vec, nan=-1)
-            if max(indices) >= len(categories):
+            if indices.max() >= len(categories):
                 raise ValueError("Indices exceed length of categories.")
-            if min(indices) < -1:
+            if indices.min() < -1:
                 raise ValueError("Indices must be non-negative (or -1 for missing).")
         else:
             indices, self.categories = _extract_codes_and_categories(cat_vec)
