@@ -284,14 +284,19 @@ pub fn try_partial_sums<F: Float, E: Send>(
     out.par_chunks_mut(REDUCE_BLOCK)
         .enumerate()
         .for_each(|(b, block)| {
-            let offset = b * REDUCE_BLOCK;
+            let start = b * REDUCE_BLOCK;
             for partial in &partials {
-                for (o, &p) in block.iter_mut().zip(&partial[offset..]) {
-                    *o += p;
-                }
+                add_into(block, &partial[start..start + block.len()]);
             }
         });
     Ok(())
+}
+
+/// `dst[i] += src[i]` for every `i`; the slices must have the same length.
+fn add_into<F: Float>(dst: &mut [F], src: &[F]) {
+    for (d, &s) in dst.iter_mut().zip(src) {
+        *d += s;
+    }
 }
 
 /// Below this many rows [`row_partials`] runs on one thread: the per-thread
