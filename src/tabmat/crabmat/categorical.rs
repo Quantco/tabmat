@@ -13,7 +13,9 @@ use numpy::{Complex32, Complex64, IntoPyArray, PyArray1, PyReadonlyArray1};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
-use crate::boundary::{for_float, ro_slice, rw_array, with_drop, with_dtype, with_rw_slice, Arg};
+use crate::boundary::{
+    for_float, ro_slice, rw_array, with_dtype, with_may_skip, with_rw_slice, Arg,
+};
 use crate::kernels::categorical as kernels;
 use crate::kernels::Selection;
 
@@ -41,7 +43,7 @@ fn transpose_matvec<'py>(
     let indices = ro_slice(&indices);
     let rows = rows.as_ref().map(|a| ro_slice(a));
     let cols = cols.as_ref().map(|a| ro_slice(a));
-    let drop = drop_first || has_missings;
+    let may_skip = drop_first || has_missings;
     for_float!(v, "v", F => {
         let v = v.extract::<PyReadonlyArray1<F>>()?;
         let v = ro_slice(&v);
@@ -50,7 +52,7 @@ fn transpose_matvec<'py>(
             let rows = Selection::new(rows.as_deref(), indices.len());
             let cols = Selection::new(cols.as_deref(), out.len());
             py.detach(|| {
-                with_drop!(drop, DROP => kernels::transpose_matvec::<F, DROP>(&indices, &v, out, rows, cols, drop_first))
+                with_may_skip!(may_skip, MAY_SKIP => kernels::transpose_matvec::<F, MAY_SKIP>(&indices, &v, out, rows, cols, drop_first))
             })
         })?;
         Ok(())
@@ -75,7 +77,7 @@ fn matvec<'py>(
 ) -> PyResult<()> {
     let indices = ro_slice(&indices);
     let cols = cols.as_ref().map(|a| ro_slice(a));
-    let drop = drop_first || has_missings;
+    let may_skip = drop_first || has_missings;
     for_float!(v, "v", F => {
         let v = v.extract::<PyReadonlyArray1<F>>()?;
         let v = ro_slice(&v);
@@ -86,7 +88,7 @@ fn matvec<'py>(
             }
             let cols = Selection::new(cols.as_deref(), v.len());
             py.detach(|| {
-                with_drop!(drop, DROP => kernels::matvec::<F, DROP>(&indices, &v, out, cols, drop_first))
+                with_may_skip!(may_skip, MAY_SKIP => kernels::matvec::<F, MAY_SKIP>(&indices, &v, out, cols, drop_first))
             })?;
             Ok(())
         })
@@ -111,14 +113,14 @@ fn sandwich_categorical<'py>(
 ) -> PyResult<Bound<'py, PyAny>> {
     let indices = ro_slice(&indices);
     let rows = ro_slice(&rows);
-    let drop = drop_first || has_missings;
+    let may_skip = drop_first || has_missings;
     for_float!(d, "d", F => {
         let d = d.extract::<PyReadonlyArray1<F>>()?;
         let d = ro_slice(&d);
         let mut res = vec![F::default(); n_cols];
         let rows = Selection::new(Some(&rows), indices.len());
         py.detach(|| {
-            with_drop!(drop, DROP => kernels::transpose_matvec::<F, DROP>(&indices, &d, &mut res, rows, Selection::All, drop_first))
+            with_may_skip!(may_skip, MAY_SKIP => kernels::transpose_matvec::<F, MAY_SKIP>(&indices, &d, &mut res, rows, Selection::All, drop_first))
         })?;
         Ok(res.into_pyarray(py).into_any())
     })
