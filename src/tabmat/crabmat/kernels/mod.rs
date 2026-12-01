@@ -198,11 +198,11 @@ impl<'a> Selection<'a> {
 // ---------------------------------------------------------------------------
 
 /// The column a row with category `index` contributes to, or `None` if the
-/// row is to be skipped. With `DROP` the index is shifted by `drop_first`
-/// (the dropped reference category) and a negative result (the dropped
-/// category, or `-1` for a missing value) skips the row; without `DROP` the
-/// index is the column and there is no check at all, which is what makes
-/// the plain kernels fast.
+/// row is to be skipped. With `DROP` the index is shifted down by one when
+/// `drop_first` (the dropped reference category) and a negative result (the
+/// dropped category, or `-1` for a missing value) skips the row; without
+/// `DROP` the index is the column and there is no check at all, which is
+/// what makes the plain kernels fast.
 ///
 /// The column is not checked against the number of columns here: the
 /// kernels index with it through `get(..).ok_or(..)?`, so that bounds check
@@ -210,9 +210,9 @@ impl<'a> Selection<'a> {
 /// (validating chunks of categories up front instead measured up to 2x
 /// slower).
 #[inline(always)]
-pub fn category_column<const DROP: bool>(index: i32, drop_first: i32) -> Option<usize> {
+pub fn category_column<const DROP: bool>(index: i32, drop_first: bool) -> Option<usize> {
     if DROP {
-        let col = index - drop_first;
+        let col = index - i32::from(drop_first);
         (col >= 0).then_some(col as usize)
     } else {
         Some(index as usize)
@@ -429,10 +429,10 @@ mod tests {
 
     #[test]
     fn category_column_shifts_and_skips() {
-        assert_eq!(category_column::<false>(3, 0), Some(3));
-        assert_eq!(category_column::<true>(3, 1), Some(2));
-        assert_eq!(category_column::<true>(0, 1), None);
-        assert_eq!(category_column::<true>(-1, 0), None);
+        assert_eq!(category_column::<false>(3, false), Some(3));
+        assert_eq!(category_column::<true>(3, true), Some(2));
+        assert_eq!(category_column::<true>(0, true), None);
+        assert_eq!(category_column::<true>(-1, false), None);
     }
 
     #[test]

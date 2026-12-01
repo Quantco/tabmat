@@ -59,7 +59,7 @@ fn col_mask_of(cols: Selection<'_>, n_cols: usize) -> Result<Option<Vec<bool>>, 
 fn scatter<'a, F: Float, const DROP: bool>(
     gathered: impl Iterator<Item = Result<(&'a i32, &'a F), IndexError>>,
     res: &mut [F],
-    drop_first: i32,
+    drop_first: bool,
     mask: Option<&[bool]>,
 ) -> Result<(), IndexError> {
     let n_cols = res.len();
@@ -90,7 +90,7 @@ pub fn transpose_matvec<F: Float, const DROP: bool>(
     out: &mut [F],
     rows: Selection<'_>,
     cols: Selection<'_>,
-    drop_first: i32,
+    drop_first: bool,
 ) -> Result<(), IndexError> {
     let n_cols = out.len();
     let mask = col_mask_of(cols, n_cols)?;
@@ -133,7 +133,7 @@ pub fn matvec<F: Float, const DROP: bool>(
     other: &[F],
     out: &mut [F],
     cols: Selection<'_>,
-    drop_first: i32,
+    drop_first: bool,
 ) -> Result<(), IndexError> {
     let n_cols = other.len();
     let mask = col_mask_of(cols, n_cols)?;
@@ -164,7 +164,7 @@ pub fn matvec<F: Float, const DROP: bool>(
 /// CSR `indices` and `indptr` of the matrix with the first `drop_first`
 /// categories dropped and missing values skipped: one entry per row whose
 /// shifted column index is non-negative.
-pub fn csr_structure(indices: &[i32], drop_first: i32) -> (Vec<i32>, Vec<i32>) {
+pub fn csr_structure(indices: &[i32], drop_first: bool) -> (Vec<i32>, Vec<i32>) {
     let mut new_indices = Vec::with_capacity(indices.len());
     let mut indptr = Vec::with_capacity(indices.len() + 1);
     for &index in indices {
@@ -179,7 +179,7 @@ pub fn csr_structure(indices: &[i32], drop_first: i32) -> (Vec<i32>, Vec<i32>) {
 
 /// The entries of `d` at the rows kept by [`csr_structure`]: the `data` of
 /// the CSR matrix `diag(d) @ cat`.
-pub fn kept_data<T: Copy>(indices: &[i32], d: &[T], drop_first: i32) -> Vec<T> {
+pub fn kept_data<T: Copy>(indices: &[i32], d: &[T], drop_first: bool) -> Vec<T> {
     indices
         .iter()
         .zip(d)
@@ -196,8 +196,8 @@ mod tests {
     use super::super::testing::{assert_close, with_threads, Rng, THREADS};
     use super::*;
 
-    fn column(index: i32, drop_first: i32) -> Option<usize> {
-        let col = index - drop_first;
+    fn column(index: i32, drop_first: bool) -> Option<usize> {
+        let col = index - i32::from(drop_first);
         (col >= 0).then_some(col as usize)
     }
 
@@ -207,7 +207,7 @@ mod tests {
         n_cols: usize,
         rows: Option<&[i32]>,
         cols: Option<&[i32]>,
-        drop_first: i32,
+        drop_first: bool,
     ) -> Vec<f64> {
         let mut out = vec![0.0; n_cols];
         let all_rows: Vec<i32> = (0..indices.len() as i32).collect();
@@ -225,7 +225,7 @@ mod tests {
         indices: &[i32],
         other: &[f64],
         cols: Option<&[i32]>,
-        drop_first: i32,
+        drop_first: bool,
     ) -> Vec<f64> {
         indices
             .iter()
@@ -241,7 +241,7 @@ mod tests {
         d: &[f64],
         rows: &[i32],
         n_cols: usize,
-        drop_first: i32,
+        drop_first: bool,
     ) -> Vec<f64> {
         let mut res = vec![0.0; n_cols];
         for &k in rows {
@@ -269,9 +269,9 @@ mod tests {
     fn kernels_match_reference() {
         let mut rng = Rng::new(7);
         for &(n, n_cats) in &[(50usize, 4usize), (40_000, 30), (70_000, 1000)] {
-            for drop_first in [0, 1] {
-                let indices = categories(&mut rng, n, n_cats, drop_first == 1);
-                let n_cols = n_cats - drop_first as usize;
+            for drop_first in [false, true] {
+                let indices = categories(&mut rng, n, n_cats, drop_first);
+                let n_cols = n_cats - usize::from(drop_first);
                 let other = rng.values(n, 3.0);
                 let v_cols = rng.values(n_cols, 1.0);
                 let rows = rng.subset(n);
@@ -283,14 +283,14 @@ mod tests {
                             let mut t = vec![0.0; n_cols];
                             let mut m = vec![0.0; n];
                             let mut s = vec![0.0; n_cols];
-                            if drop_first == 1 {
+                            if drop_first {
                                 transpose_matvec::<f64, true>(
                                     &indices,
                                     &other,
                                     &mut t,
                                     Selection::Subset(&rows),
                                     Selection::Subset(&cols),
-                                    1,
+                                    true,
                                 )
                                 .unwrap();
                                 matvec::<f64, true>(
@@ -298,7 +298,7 @@ mod tests {
                                     &v_cols,
                                     &mut m,
                                     Selection::Subset(&cols),
-                                    1,
+                                    true,
                                 )
                                 .unwrap();
                                 transpose_matvec::<f64, true>(
@@ -307,7 +307,7 @@ mod tests {
                                     &mut s,
                                     Selection::Subset(&rows),
                                     Selection::All,
-                                    1,
+                                    true,
                                 )
                                 .unwrap();
                             } else {
@@ -317,18 +317,24 @@ mod tests {
                                     &mut t,
                                     Selection::All,
                                     Selection::All,
-                                    0,
+                                    false,
                                 )
                                 .unwrap();
-                                matvec::<f64, false>(&indices, &v_cols, &mut m, Selection::All, 0)
-                                    .unwrap();
+                                matvec::<f64, false>(
+                                    &indices,
+                                    &v_cols,
+                                    &mut m,
+                                    Selection::All,
+                                    false,
+                                )
+                                .unwrap();
                                 transpose_matvec::<f64, false>(
                                     &indices,
                                     &other,
                                     &mut s,
                                     Selection::Subset(&rows),
                                     Selection::All,
-                                    0,
+                                    false,
                                 )
                                 .unwrap();
                             }
@@ -336,7 +342,7 @@ mod tests {
                         });
                         match &first {
                             None => {
-                                let (rows_ref, cols_ref) = if drop_first == 1 {
+                                let (rows_ref, cols_ref) = if drop_first {
                                     (Some(&rows[..]), Some(&cols[..]))
                                 } else {
                                     (None, None)
@@ -381,20 +387,20 @@ mod tests {
         let v = [1.0; 3];
         let mut out = [0.0; 3];
         let all = Selection::All;
-        assert!(transpose_matvec::<f64, false>(&indices, &v, &mut out, all, all, 0).is_err());
+        assert!(transpose_matvec::<f64, false>(&indices, &v, &mut out, all, all, false).is_err());
         let rows = Selection::Subset(&[0, 7]);
-        assert!(transpose_matvec::<f64, true>(&indices, &v, &mut out, rows, all, 1).is_err());
-        assert!(matvec::<f64, false>(&indices, &v, &mut out, all, 0).is_err());
+        assert!(transpose_matvec::<f64, true>(&indices, &v, &mut out, rows, all, true).is_err());
+        assert!(matvec::<f64, false>(&indices, &v, &mut out, all, false).is_err());
         assert!(col_mask(&[0, 3], 3).is_err());
     }
 
     #[test]
     fn csr_structure_drops_and_skips() {
-        let (indices, indptr) = csr_structure(&[2, 0, -1, 1], 1);
+        let (indices, indptr) = csr_structure(&[2, 0, -1, 1], true);
         assert_eq!(indices, [1, 0]);
         assert_eq!(indptr, [0, 1, 1, 1, 2]);
         assert_eq!(
-            kept_data(&[2, 0, -1, 1], &[1.0, 2.0, 3.0, 4.0], 1),
+            kept_data(&[2, 0, -1, 1], &[1.0, 2.0, 3.0, 4.0], true),
             [1.0, 4.0]
         );
     }
