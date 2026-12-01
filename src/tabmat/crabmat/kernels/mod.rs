@@ -214,28 +214,22 @@ pub fn category_column<const DROP: bool>(index: i32, drop_first: i32) -> Option<
 }
 
 /// The column a row with category `index` contributes to: `Ok(None)` for
-/// a skipped row ([`category_column`]), `Err(err)` for a column at or
-/// beyond `n_cols`. This is the one check the scatter kernels do per row,
-/// and the comparison against `n_cols` is also what lets the compiler drop
-/// the bounds check of the scatter into a result sliced to `n_cols`
-/// beforehand (`&mut res[..n_cols]` in the callers, which is why those
-/// reslices are there).
-///
-/// `err` is an [`IndexError`] built once outside the loop and passed in by
-/// value: this inlines to the same dozen instructions per row as the
-/// hand-written compare (checked against the assembly). Building the error
-/// in the loop instead, as `res.get(col).ok_or(IndexError { .. })?`,
-/// measured up to 30% slower on cache-resident results, and validating
-/// gathered chunks of categories up front up to 2x slower.
+/// a skipped row ([`category_column`]), an error for a column at or beyond
+/// `n_cols`. This is the one check the categorical kernels do per row, and
+/// the comparison against `n_cols` is also what lets the compiler drop the
+/// bounds check of the access that follows, into an array sliced to
+/// `n_cols` beforehand (`&mut res[..n_cols]` in the callers, which is why
+/// those reslices are there). Validating chunks of categories up front
+/// instead measured up to 2x slower: the categories are read anyway, so
+/// the check in the loop is free.
 #[inline(always)]
 pub fn checked_category<const DROP: bool>(
     index: i32,
     drop_first: i32,
     n_cols: usize,
-    err: IndexError,
 ) -> Result<Option<usize>, IndexError> {
     match category_column::<DROP>(index, drop_first) {
-        Some(col) if col >= n_cols => Err(err),
+        Some(col) if col >= n_cols => Err(IndexError::new("category", n_cols)),
         col => Ok(col),
     }
 }
@@ -332,11 +326,6 @@ pub const PARALLEL_MIN_ROWS: usize = 1 << 14;
 /// has more entries than there are rows: zeroing and summing a copy of
 /// `res` per thread would then cost more than the rows themselves (measured
 /// 30x on a 1e5 x 1e3 categorical cross product over 1e6 rows).
-///
-/// `accumulate` should capture by value (a `move` closure): with captured
-/// references the compiler reloaded every invariant (lengths, the data
-/// pointers) from memory on each row, which measured 1.3-1.8x slower at
-/// one thread.
 pub fn row_partials<F: Float, E: Send>(
     n: usize,
     res: &mut [F],
