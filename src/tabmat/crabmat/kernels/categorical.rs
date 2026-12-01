@@ -7,7 +7,11 @@
 //! whose column comes out negative (the dropped reference category, or `-1`
 //! for a missing value). The flavours share one kernel, specialised at
 //! compile time through the `MAY_SKIP` const generic, so that the plain
-//! path has no check at all.
+//! path has no check at all. One kernel that always checks measured, on the
+//! plain cases at one thread with 1000 columns, 1.34x slower for the
+//! transpose matvec over all rows, 1.27x for the sandwich, 1.1x with a
+//! column or row subset, and 1.1x for the sandwich at 12 threads; the
+//! `drop_first` cases were unchanged (paired runs, outputs identical).
 //!
 //! The categories are part of the data the kernels stream through, so they
 //! are checked in the loop, by the `get` that indexes with them, and the
