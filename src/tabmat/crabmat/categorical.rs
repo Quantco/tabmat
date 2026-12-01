@@ -42,7 +42,6 @@ fn transpose_matvec<'py>(
     let rows = rows.as_ref().map(|a| ro_slice(a));
     let cols = cols.as_ref().map(|a| ro_slice(a));
     let drop = drop_first || has_missings;
-    let drop_first = drop_first as i32;
     for_float!(v, "v", F => {
         let v = v.extract::<PyReadonlyArray1<F>>()?;
         let v = ro_slice(&v);
@@ -77,7 +76,6 @@ fn matvec<'py>(
     let indices = ro_slice(&indices);
     let cols = cols.as_ref().map(|a| ro_slice(a));
     let drop = drop_first || has_missings;
-    let drop_first = drop_first as i32;
     for_float!(v, "v", F => {
         let v = v.extract::<PyReadonlyArray1<F>>()?;
         let v = ro_slice(&v);
@@ -114,7 +112,6 @@ fn sandwich_categorical<'py>(
     let indices = ro_slice(&indices);
     let rows = ro_slice(&rows);
     let drop = drop_first || has_missings;
-    let drop_first = drop_first as i32;
     for_float!(d, "d", F => {
         let d = d.extract::<PyReadonlyArray1<F>>()?;
         let d = ro_slice(&d);
@@ -155,7 +152,6 @@ fn multiply<'py>(
     d: &Bound<'py, PyAny>,
     drop_first: bool,
 ) -> PyResult<(Bound<'py, PyAny>, PyArrayI32<'py>, PyArrayI32<'py>)> {
-    let drop_first = drop_first as i32;
     let indices = ro_slice(&indices);
     let (new_indices, indptr) = kernels::csr_structure(&indices, drop_first);
     // The dtypes of Cython's `numeric` fused type plus `long long`.
@@ -176,7 +172,7 @@ fn subset_categorical<'py>(
     indices: Arg<'py, i32>,
     drop_first: bool,
 ) -> PyResult<(usize, PyArrayI32<'py>, PyArrayI32<'py>)> {
-    let (new_indices, indptr) = kernels::csr_structure(&ro_slice(&indices), drop_first as i32);
+    let (new_indices, indptr) = kernels::csr_structure(&ro_slice(&indices), drop_first);
     Ok((
         new_indices.len(),
         new_indices.into_pyarray(py),
