@@ -42,8 +42,64 @@ fn col_mask_of(cols: Selection<'_>, n_cols: usize) -> Result<Option<Vec<bool>>, 
     }
 }
 
+/// `(indices[k], values[k])` for every row `k` in `rows`, or `Err(row)` for
+/// a `k` beyond the common length of `indices` and `values`: the gather
+/// that feeds [`scatter`] from a row subset.
+#[inline(always)]
+fn gather<'a, F: Float>(
+    rows: &'a [i32],
+    indices: &'a [i32],
+    values: &'a [F],
+    row: IndexError,
+) -> impl Iterator<Item = Result<(i32, F), IndexError>> + 'a {
+    let n_rows = indices.len().min(values.len());
+    let (indices, values) = (&indices[..n_rows], &values[..n_rows]);
+    rows.iter().map(move |&k| {
+        let k = k as usize;
+        if k >= n_rows {
+            Err(row)
+        } else {
+            Ok((indices[k], values[k]))
+        }
+    })
+}
+
+/// `res[col] += val` for every `(index, val)` in `gathered`, `col` being the
+/// column of category `index`, skipping dropped or missing categories and
+/// columns not in `mask`; an `Err` item ends the scatter with that error.
+/// `res` must be exactly the result (sliced to `n_cols` by the caller) so
+/// that the comparison against its length in `checked_category` also covers
+/// the bounds check of the add.
+///
+/// Inlined always: compiled as a function of its own (which LLVM chose for
+/// the [`gather`] instantiation, shared by two callers) the loop no longer
+/// sees that the gathered slices are cut to `n_rows` and keeps a bounds
+/// check per load, two extra compare-and-branch per row in the assembly.
+#[inline(always)]
+fn scatter<F: Float, const DROP: bool>(
+    gathered: impl Iterator<Item = Result<(i32, F), IndexError>>,
+    res: &mut [F],
+    drop_first: i32,
+    mask: Option<&[bool]>,
+    category: IndexError,
+) -> Result<(), IndexError> {
+    for item in gathered {
+        let (index, val) = item?;
+        let Some(col) = checked_category::<DROP>(index, drop_first, res.len(), category)? else {
+            continue;
+        };
+        if mask.is_none_or(|m| m[col]) {
+            res[col] += val;
+        }
+    }
+    Ok(())
+}
+
 /// `out[indices[row] - drop_first] += other[row]` over `rows`, restricted to
-/// the columns in `cols`.
+/// the columns in `cols`: `out += cat[rows, cols].T @ other[rows]`.
+///
+/// This is also the sandwich product: with one nonzero per row,
+/// `cat.T @ diag(d) @ cat` is diagonal, and its diagonal is `cat.T @ d`.
 pub fn transpose_matvec<F: Float, const DROP: bool>(
     indices: &[i32],
     other: &[F],
@@ -62,39 +118,17 @@ pub fn transpose_matvec<F: Float, const DROP: bool>(
             let other = other
                 .get(r.clone())
                 .ok_or(IndexError::new("row", other.len()))?;
-            let res = &mut res[..n_cols];
-            for (&index, &val) in indices[r].iter().zip(other) {
-                let Some(col) = checked_category::<DROP>(index, drop_first, n_cols, category)?
-                else {
-                    continue;
-                };
-                if mask.is_none_or(|m| m[col]) {
-                    res[col] += val;
-                }
-            }
-            Ok(())
+            let gathered = indices[r]
+                .iter()
+                .zip(other)
+                .map(|(&index, &val)| Ok((index, val)));
+            scatter::<F, DROP>(gathered, &mut res[..n_cols], drop_first, mask, category)
         }),
         Selection::Subset(rows) => {
-            let n_rows = indices.len().min(other.len());
-            let (indices, other) = (&indices[..n_rows], &other[..n_rows]);
-            let row = IndexError::new("row", n_rows);
+            let row = IndexError::new("row", indices.len().min(other.len()));
             row_partials(rows.len(), out, move |r, res| {
-                let res = &mut res[..n_cols];
-                for &k in &rows[r] {
-                    let k = k as usize;
-                    if k >= n_rows {
-                        return Err(row);
-                    }
-                    let Some(col) =
-                        checked_category::<DROP>(indices[k], drop_first, n_cols, category)?
-                    else {
-                        continue;
-                    };
-                    if mask.is_none_or(|m| m[col]) {
-                        res[col] += other[k];
-                    }
-                }
-                Ok(())
+                let gathered = gather(&rows[r], indices, other, row);
+                scatter::<F, DROP>(gathered, &mut res[..n_cols], drop_first, mask, category)
             })
         }
     }
@@ -128,37 +162,6 @@ pub fn matvec<F: Float, const DROP: bool>(
             }
             Ok(())
         })
-}
-
-/// `res[indices[k] - drop_first] += d[k]` over the rows `k` in `rows`: the
-/// diagonal of the sandwich product `cat.T @ diag(d) @ cat`.
-pub fn sandwich<F: Float, const DROP: bool>(
-    indices: &[i32],
-    d: &[F],
-    rows: &[i32],
-    res: &mut [F],
-    drop_first: i32,
-) -> Result<(), IndexError> {
-    let n_rows = indices.len().min(d.len());
-    let (indices, d) = (&indices[..n_rows], &d[..n_rows]);
-    let n_cols = res.len();
-    let row = IndexError::new("row", n_rows);
-    let category = IndexError::new("category", n_cols);
-    row_partials(rows.len(), res, move |r, res| {
-        let res = &mut res[..n_cols];
-        for &k in &rows[r] {
-            let k = k as usize;
-            if k >= n_rows {
-                return Err(row);
-            }
-            let Some(col) = checked_category::<DROP>(indices[k], drop_first, n_cols, category)?
-            else {
-                continue;
-            };
-            res[col] += d[k];
-        }
-        Ok(())
-    })
 }
 
 /// CSR `indices` and `indptr` of the matrix with the first `drop_first`
@@ -301,7 +304,15 @@ mod tests {
                                     1,
                                 )
                                 .unwrap();
-                                sandwich::<f64, true>(&indices, &other, &rows, &mut s, 1).unwrap();
+                                transpose_matvec::<f64, true>(
+                                    &indices,
+                                    &other,
+                                    &mut s,
+                                    Selection::Subset(&rows),
+                                    Selection::All,
+                                    1,
+                                )
+                                .unwrap();
                             } else {
                                 transpose_matvec::<f64, false>(
                                     &indices,
@@ -314,7 +325,15 @@ mod tests {
                                 .unwrap();
                                 matvec::<f64, false>(&indices, &v_cols, &mut m, Selection::All, 0)
                                     .unwrap();
-                                sandwich::<f64, false>(&indices, &other, &rows, &mut s, 0).unwrap();
+                                transpose_matvec::<f64, false>(
+                                    &indices,
+                                    &other,
+                                    &mut s,
+                                    Selection::Subset(&rows),
+                                    Selection::All,
+                                    0,
+                                )
+                                .unwrap();
                             }
                             (t, m, s)
                         });
@@ -369,7 +388,6 @@ mod tests {
         let rows = Selection::Subset(&[0, 7]);
         assert!(transpose_matvec::<f64, true>(&indices, &v, &mut out, rows, all, 1).is_err());
         assert!(matvec::<f64, false>(&indices, &v, &mut out, all, 0).is_err());
-        assert!(sandwich::<f64, false>(&indices, &v, &[0, 1, 2], &mut out, 0).is_err());
         assert!(col_mask(&[0, 3], 3).is_err());
     }
 
