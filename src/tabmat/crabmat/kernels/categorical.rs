@@ -135,9 +135,12 @@ pub fn matvec<F: Float, const DROP: bool>(
     let n_cols = other.len();
     let mask = col_mask_of(cols, n_cols)?;
     let mask = mask.as_deref().map(|mask| &mask[..n_cols]);
-    // `move`: captured by reference, rayon's loop reloads `drop_first`,
-    // `n_cols` and the mask from the closure on every row (four loads per
-    // row in the assembly, 1.15-1.3x slower at one thread).
+    // Chunks with a plain loop inside, rather than rayon's zip of the two
+    // arrays with a closure per element: the loop is what lets the compiler
+    // keep `other`, the mask and `n_cols` in registers; called per element,
+    // the closure reloaded all of them from its environment every time (in
+    // the assembly). `move` for the same reason: captured by reference they
+    // were reloaded on every row, 1.15-1.3x slower at one thread.
     out.par_chunks_mut(VALIDATE_CHUNK)
         .zip(indices.par_chunks(VALIDATE_CHUNK))
         .with_min_len(PARALLEL_MIN_ROWS / VALIDATE_CHUNK)
