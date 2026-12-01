@@ -172,10 +172,10 @@ import numpy.typing
 from scipy import sparse as sps
 
 from .crabmat.categorical import (
+    csr_structure,
     matvec,
     multiply,
     sandwich_categorical,
-    subset_categorical,
     transpose_matvec,
 )
 from .dense_matrix import DenseMatrix
@@ -685,11 +685,9 @@ class CategoricalMatrix(MatrixBase):
     def tocsr(self) -> sps.csr_matrix:
         """Return scipy csr representation of matrix."""
         if self.drop_first or self._has_missings:
-            nnz, indices, indptr = subset_categorical(
-                self.indices, drop_first=self.drop_first
-            )
+            indices, indptr = csr_structure(self.indices, drop_first=self.drop_first)
             return sps.csr_matrix(
-                (np.ones(nnz, dtype=int), indices, indptr), shape=self.shape
+                (np.ones(len(indices), dtype=int), indices, indptr), shape=self.shape
             )
 
         # TODO: data should be uint8

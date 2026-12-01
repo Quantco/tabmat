@@ -104,9 +104,9 @@ def test_multiply_does_not_crash_with_drop_first(big_categorical_matrix_drop_fir
 
 
 def test_tocsr_does_not_crash_with_drop_first(big_categorical_matrix_drop_first):
-    # When drop_first is True and indices are read-only, tocsr()
-    # currently goes through ext.subset_categorical_complex, which must
-    # accept read-only index buffers.
+    # When drop_first is True and indices are read-only, tocsr() goes
+    # through crabmat.categorical.csr_structure, which must accept
+    # read-only index buffers.
     cat_matrix = big_categorical_matrix_drop_first
 
     csr = cat_matrix.tocsr()

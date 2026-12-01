@@ -148,22 +148,19 @@ fn multiply<'py>(
     Ok((data, new_indices.into_pyarray(py), indptr.into_pyarray(py)))
 }
 
-/// Number of nonzeros and CSR `indices` and `indptr` of a matrix with a
-/// dropped reference category or missing values: one entry per row whose
-/// (shifted) category is non-negative.
+/// CSR `(indices, indptr)` of a matrix with a dropped reference category or
+/// missing values: one entry per row whose (shifted) category is
+/// non-negative, so the rows of the dropped level and the missing rows are
+/// left out.
 #[pyfunction]
 #[pyo3(signature = (indices, drop_first = false))]
-fn subset_categorical<'py>(
+fn csr_structure<'py>(
     py: Python<'py>,
     indices: Arg<'py, i32>,
     drop_first: bool,
-) -> PyResult<(usize, PyArrayI32<'py>, PyArrayI32<'py>)> {
+) -> PyResult<(PyArrayI32<'py>, PyArrayI32<'py>)> {
     let (new_indices, indptr) = kernels::csr_structure(&ro_slice(&indices), drop_first);
-    Ok((
-        new_indices.len(),
-        new_indices.into_pyarray(py),
-        indptr.into_pyarray(py),
-    ))
+    Ok((new_indices.into_pyarray(py), indptr.into_pyarray(py)))
 }
 
 /// Adds the functions of this module to the submodule
@@ -173,6 +170,6 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(matvec, m)?)?;
     m.add_function(wrap_pyfunction!(sandwich_categorical, m)?)?;
     m.add_function(wrap_pyfunction!(multiply, m)?)?;
-    m.add_function(wrap_pyfunction!(subset_categorical, m)?)?;
+    m.add_function(wrap_pyfunction!(csr_structure, m)?)?;
     Ok(())
 }
