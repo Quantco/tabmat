@@ -95,7 +95,9 @@ fn matvec<'py>(
 
 /// Diagonal of `cat[rows].T @ diag(d[rows]) @ cat[rows]`: the sum of `d`
 /// over the rows of each of the `n_cols` columns, as a new array of the
-/// dtype of `d`.
+/// dtype of `d`. With one nonzero per row the sandwich product is diagonal
+/// and this is `cat[rows].T @ d[rows]`, so it runs the transpose matvec
+/// kernel.
 #[pyfunction]
 #[pyo3(signature = (indices, d, rows, n_cols, drop_first = false, has_missings = false))]
 fn sandwich_categorical<'py>(
@@ -114,8 +116,9 @@ fn sandwich_categorical<'py>(
         let d = d.extract::<PyReadonlyArray1<F>>()?;
         let d = ro_slice(&d);
         let mut res = vec![F::default(); n_cols];
+        let rows = Selection::new(Some(&rows), indices.len());
         py.detach(|| {
-            with_drop!(drop, DROP, drop_first => kernels::sandwich::<F, DROP>(&indices, &d, &rows, &mut res, drop_first))
+            with_drop!(drop, DROP, drop_first => kernels::transpose_matvec::<F, DROP>(&indices, &d, &mut res, rows, Selection::All, drop_first))
         })?;
         Ok(res.into_pyarray(py).into_any())
     })
