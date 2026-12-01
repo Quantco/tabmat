@@ -116,27 +116,16 @@ impl IndexError {
 }
 
 /// The smallest and largest entry of `idx` (zeros if it is empty): a
-/// min/max reduction rather than an early-exit scan, written with eight
-/// independent accumulators so that the compiler vectorises it.
+/// min/max reduction rather than an early-exit scan, which the compiler
+/// vectorises as it stands (checked in the assembly: vector min/max,
+/// unrolled; the hand-unrolled eight-accumulator version it replaced
+/// compiled no better).
 #[inline(always)]
 pub fn index_range<I: Index>(idx: &[I]) -> (I, I) {
-    const LANES: usize = 8;
-    let mut lo = [I::default(); LANES];
-    let mut hi = [I::default(); LANES];
-    let mut chunks = idx.chunks_exact(LANES);
-    for chunk in &mut chunks {
-        for l in 0..LANES {
-            lo[l] = lo[l].min(chunk[l]);
-            hi[l] = hi[l].max(chunk[l]);
-        }
-    }
-    for &i in chunks.remainder() {
-        lo[0] = lo[0].min(i);
-        hi[0] = hi[0].max(i);
-    }
-    let lo = lo.iter().fold(I::default(), |a, &b| a.min(b));
-    let hi = hi.iter().fold(I::default(), |a, &b| a.max(b));
-    (lo, hi)
+    idx.iter()
+        .fold((I::default(), I::default()), |(lo, hi), &i| {
+            (lo.min(i), hi.max(i))
+        })
 }
 
 /// Checks that every index in `idx` is non-negative and below `len`, with
