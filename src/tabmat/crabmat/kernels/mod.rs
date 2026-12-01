@@ -198,11 +198,11 @@ impl<'a> Selection<'a> {
 // ---------------------------------------------------------------------------
 
 /// The column a row with category `index` contributes to, or `None` if the
-/// row is to be skipped. With `DROP` the index is shifted down by one when
-/// `drop_first` (the dropped reference category) and a negative result (the
-/// dropped category, or `-1` for a missing value) skips the row; without
-/// `DROP` the index is the column and there is no check at all, which is
-/// what makes the plain kernels fast.
+/// row is to be skipped. With `MAY_SKIP` the index is shifted down by one
+/// when `drop_first` (the dropped reference category) and a negative result
+/// (the dropped category, or `-1` for a missing value) skips the row;
+/// without `MAY_SKIP` the index is the column and there is no check at all,
+/// which is what makes the plain kernels fast.
 ///
 /// The column is not checked against the number of columns here: the
 /// kernels index with it through `get(..).ok_or(..)?`, so that bounds check
@@ -210,8 +210,8 @@ impl<'a> Selection<'a> {
 /// (validating chunks of categories up front instead measured up to 2x
 /// slower).
 #[inline(always)]
-pub fn category_column<const DROP: bool>(index: i32, drop_first: bool) -> Option<usize> {
-    if DROP {
+pub fn category_column<const MAY_SKIP: bool>(index: i32, drop_first: bool) -> Option<usize> {
+    if MAY_SKIP {
         let col = index - i32::from(drop_first);
         (col >= 0).then_some(col as usize)
     } else {

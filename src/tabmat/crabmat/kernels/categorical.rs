@@ -2,13 +2,12 @@
 //! one `int32` index per row, giving the column of that row's single
 //! nonzero entry (`-1` for a missing value).
 //!
-//! Each kernel exists in a plain and a "complex" flavour that differ only in
-//! the handling of the index: the complex one subtracts `drop_first` and
-//! skips rows whose adjusted column index is negative (dropped reference
-//! category or missing value). The flavours share one kernel, specialised at
-//! compile time through the `DROP` const generic, so that the plain path has
-//! no check at all (a run-time check measured 28% slower on cache-resident
-//! results).
+//! Each kernel exists in a plain flavour and one for matrices in which a row
+//! may have no column: the latter subtracts `drop_first` and skips rows
+//! whose column comes out negative (the dropped reference category, or `-1`
+//! for a missing value). The flavours share one kernel, specialised at
+//! compile time through the `MAY_SKIP` const generic, so that the plain
+//! path has no check at all.
 //!
 //! The categories are part of the data the kernels stream through, so they
 //! are checked in the loop, by the `get` that indexes with them, and the
@@ -56,7 +55,7 @@ fn col_mask_of(cols: Selection<'_>, n_cols: usize) -> Result<Option<Vec<bool>>, 
 /// bounds check per load, two extra compare-and-branch per row in the
 /// assembly.
 #[inline(always)]
-fn scatter<'a, F: Float, const DROP: bool>(
+fn scatter<'a, F: Float, const MAY_SKIP: bool>(
     gathered: impl Iterator<Item = Result<(&'a i32, &'a F), IndexError>>,
     res: &mut [F],
     drop_first: bool,
@@ -66,7 +65,7 @@ fn scatter<'a, F: Float, const DROP: bool>(
     let mask = mask.map(|mask| &mask[..n_cols]);
     for item in gathered {
         let (&index, &val) = item?;
-        let Some(col) = category_column::<DROP>(index, drop_first) else {
+        let Some(col) = category_column::<MAY_SKIP>(index, drop_first) else {
             continue;
         };
         let target = res
@@ -84,7 +83,7 @@ fn scatter<'a, F: Float, const DROP: bool>(
 ///
 /// This is also the sandwich product: with one nonzero per row,
 /// `cat.T @ diag(d) @ cat` is diagonal, and its diagonal is `cat.T @ d`.
-pub fn transpose_matvec<F: Float, const DROP: bool>(
+pub fn transpose_matvec<F: Float, const MAY_SKIP: bool>(
     indices: &[i32],
     other: &[F],
     out: &mut [F],
@@ -102,7 +101,7 @@ pub fn transpose_matvec<F: Float, const DROP: bool>(
                 .get(r.clone())
                 .ok_or(IndexError::new("row", other.len()))?;
             let gathered = indices[r].iter().zip(other).map(Ok);
-            scatter::<F, DROP>(gathered, &mut res[..n_cols], drop_first, mask)
+            scatter::<F, MAY_SKIP>(gathered, &mut res[..n_cols], drop_first, mask)
         }),
         Selection::Subset(rows) => {
             let n_rows = indices.len().min(other.len());
@@ -120,7 +119,7 @@ pub fn transpose_matvec<F: Float, const DROP: bool>(
                     let k = k as usize;
                     indices.get(k).zip(other.get(k)).ok_or(row)
                 });
-                scatter::<F, DROP>(gathered, &mut res[..n_cols], drop_first, mask)
+                scatter::<F, MAY_SKIP>(gathered, &mut res[..n_cols], drop_first, mask)
             })
         }
     }
@@ -128,7 +127,7 @@ pub fn transpose_matvec<F: Float, const DROP: bool>(
 
 /// `out[i] += other[indices[i] - drop_first]` for every row of `indices`,
 /// skipping negative indices and columns not in `cols`.
-pub fn matvec<F: Float, const DROP: bool>(
+pub fn matvec<F: Float, const MAY_SKIP: bool>(
     indices: &[i32],
     other: &[F],
     out: &mut [F],
@@ -149,7 +148,7 @@ pub fn matvec<F: Float, const DROP: bool>(
         .with_min_len(PARALLEL_MIN_ROWS / VALIDATE_CHUNK)
         .try_for_each(move |(out, indices)| {
             for (o, &index) in out.iter_mut().zip(indices) {
-                let Some(col) = category_column::<DROP>(index, drop_first) else {
+                let Some(col) = category_column::<MAY_SKIP>(index, drop_first) else {
                     continue;
                 };
                 let val = other.get(col).ok_or(IndexError::new("category", n_cols))?;

@@ -67,21 +67,22 @@ macro_rules! for_float {
 }
 pub(crate) use for_float;
 
-/// Evaluates `$body` with the const `$DROP` bound to the value of `$drop`:
-/// the dispatch of the categorical kernels to their plain (`false`) or
-/// `drop_first`/missing-value-aware (`true`) instantiation.
-macro_rules! with_drop {
-    ($drop:expr, $DROP:ident => $body:expr) => {
-        if $drop {
-            const $DROP: bool = true;
+/// Evaluates `$body` with the const `$MAY_SKIP` bound to the value of
+/// `$may_skip`: the dispatch of the categorical kernels to their plain
+/// (`false`) instantiation or the one that skips rows without a column
+/// (`true`, for a dropped reference category or missing values).
+macro_rules! with_may_skip {
+    ($may_skip:expr, $MAY_SKIP:ident => $body:expr) => {
+        if $may_skip {
+            const $MAY_SKIP: bool = true;
             $body
         } else {
-            const $DROP: bool = false;
+            const $MAY_SKIP: bool = false;
             $body
         }
     };
 }
-pub(crate) use with_drop;
+pub(crate) use with_may_skip;
 /// A one-dimensional argument array of element type `T`: any array (or
 /// array-like) numpy can convert to that dtype is accepted. The conversion
 /// is a copy, but the Python layer passes the right dtype already.
