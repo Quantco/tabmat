@@ -13,6 +13,7 @@ https://semver.org/spec/v2.0.0.html. The most important bits are:
 **Other changes:**
 
 - [`tabmat.CategoricalMatrix`][tabmat.CategoricalMatrix] validates indices passed together with `categories` with NumPy's `min` and `max` instead of Python's built-in functions, which makes construction faster for large inputs.
+- tabmat now builds a Rust extension module, `tabmat.crabmat` (PyO3 + rayon, built with setuptools-rust), as the first step of moving the compiled kernels from Cython + C++ to Rust. It is empty for now; each kernel family will become a submodule of it as it is ported, so that all Rust kernels share one thread pool. Building from source now requires a Rust toolchain (`cargo`) in addition to a C++ compiler.
 
 ## 4.3.2 - 2026-11-20
 
