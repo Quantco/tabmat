@@ -117,12 +117,12 @@ fn sandwich_categorical<'py>(
     for_float!(d, "d", F => {
         let d = d.extract::<PyReadonlyArray1<F>>()?;
         let d = ro_slice(&d);
-        let mut res = vec![F::default(); n_cols];
+        let mut out = vec![F::default(); n_cols];
         let rows = Selection::new(Some(&rows), indices.len());
         py.detach(|| {
-            with_may_skip!(may_skip, MAY_SKIP => kernels::transpose_matvec::<F, MAY_SKIP>(&indices, &d, &mut res, rows, Selection::All, drop_first))
+            with_may_skip!(may_skip, MAY_SKIP => kernels::transpose_matvec::<F, MAY_SKIP>(&indices, &d, &mut out, rows, Selection::All, drop_first))
         })?;
-        Ok(res.into_pyarray(py).into_any())
+        Ok(out.into_pyarray(py).into_any())
     })
 }
 

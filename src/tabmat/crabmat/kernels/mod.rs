@@ -287,30 +287,30 @@ pub fn try_partial_sums<F: Float, E: Send>(
 /// result copies and the thread wake-up would cost more than they save.
 pub const PARALLEL_MIN_ROWS: usize = 1 << 14;
 
-/// [`try_partial_sums`] over the rows `0..n`: calls `accumulate(rows, res)`,
-/// which must only add into `res` what the rows in `rows` contribute, on
+/// [`try_partial_sums`] over the rows `0..n`: calls `accumulate(rows, out)`,
+/// which must only add into `out` what the rows in `rows` contribute, on
 /// sub-ranges that together cover `0..n` once, one contiguous range per
-/// thread, each into a private copy of `res` that is summed back in range
+/// thread, each into a private copy of `out` that is summed back in range
 /// order. This is how the kernels that scatter row contributions into a
 /// result (the categorical products) run in parallel without atomics and
 /// with a result that only depends on the thread count.
 ///
-/// It runs on one thread, directly on `res`, when there are fewer than
-/// [`PARALLEL_MIN_ROWS`] rows, when the pool has one thread, or when `res`
+/// It runs on one thread, directly on `out`, when there are fewer than
+/// [`PARALLEL_MIN_ROWS`] rows, when the pool has one thread, or when `out`
 /// has more entries than there are rows: zeroing and summing a copy of
-/// `res` per thread would then cost more than the rows themselves (measured
+/// `out` per thread would then cost more than the rows themselves (measured
 /// 30x on a 1e5 x 1e3 categorical cross product over 1e6 rows).
 pub fn row_partials<F: Float, E: Send>(
     n: usize,
-    res: &mut [F],
+    out: &mut [F],
     accumulate: impl Fn(Range<usize>, &mut [F]) -> Result<(), E> + Sync,
 ) -> Result<(), E> {
     let n_threads = rayon::current_num_threads();
-    if n < PARALLEL_MIN_ROWS || n_threads == 1 || res.len() > n {
-        return accumulate(0..n, res);
+    if n < PARALLEL_MIN_ROWS || n_threads == 1 || out.len() > n {
+        return accumulate(0..n, out);
     }
     let chunk = n.div_ceil(n_threads);
-    try_partial_sums(n.div_ceil(chunk), res, |w, local| {
+    try_partial_sums(n.div_ceil(chunk), out, |w, local| {
         accumulate(w * chunk..((w + 1) * chunk).min(n), local)
     })
 }
@@ -457,17 +457,17 @@ mod tests {
             serial[i] += 1.0;
         }
         for threads in testing::THREADS {
-            let mut res = vec![0.0f64; 1000];
+            let mut out = vec![0.0f64; 1000];
             testing::with_threads(threads, || {
-                row_partials::<_, ()>(n, &mut res, |r, res| {
+                row_partials::<_, ()>(n, &mut out, |r, out| {
                     for &i in &idx[r] {
-                        res[i] += 1.0;
+                        out[i] += 1.0;
                     }
                     Ok(())
                 })
                 .unwrap()
             });
-            assert_eq!(res, serial);
+            assert_eq!(out, serial);
         }
     }
 }

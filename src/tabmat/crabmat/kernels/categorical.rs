@@ -45,11 +45,11 @@ fn col_mask_of(cols: Selection<'_>, n_cols: usize) -> Result<Option<Vec<bool>>, 
     }
 }
 
-/// `res[col] += val` for every `(index, val)` pair in `gathered`, `col`
+/// `out[col] += val` for every `(index, val)` pair in `gathered`, `col`
 /// being the column of category `index`, skipping dropped or missing
 /// categories and columns not in `mask`; an `Err` item ends the scatter
 /// with that error.
-/// `res` must be exactly the result (sliced to `n_cols` by the caller) and
+/// `out` must be exactly the result (sliced to `n_cols` by the caller) and
 /// `mask` is cut to the same length here, so that the one bounds check of
 /// `get_mut` also covers the mask lookup.
 ///
@@ -61,18 +61,18 @@ fn col_mask_of(cols: Selection<'_>, n_cols: usize) -> Result<Option<Vec<bool>>, 
 #[inline(always)]
 fn scatter<'a, F: Float, const MAY_SKIP: bool>(
     gathered: impl Iterator<Item = Result<(&'a i32, &'a F), IndexError>>,
-    res: &mut [F],
+    out: &mut [F],
     drop_first: bool,
     mask: Option<&[bool]>,
 ) -> Result<(), IndexError> {
-    let n_cols = res.len();
+    let n_cols = out.len();
     let mask = mask.map(|mask| &mask[..n_cols]);
     for item in gathered {
         let (&index, &val) = item?;
         let Some(col) = category_column::<MAY_SKIP>(index, drop_first) else {
             continue;
         };
-        let target = res
+        let target = out
             .get_mut(col)
             .ok_or(IndexError::new("category", n_cols))?;
         if mask.is_none_or(|m| m[col]) {
@@ -100,17 +100,17 @@ pub fn transpose_matvec<F: Float, const MAY_SKIP: bool>(
     let mask = mask.as_deref();
 
     match rows {
-        Selection::All => row_partials(indices.len(), out, |r, res| {
+        Selection::All => row_partials(indices.len(), out, |r, out| {
             let other = other
                 .get(r.clone())
                 .ok_or(IndexError::new("row", other.len()))?;
             let gathered = indices[r].iter().zip(other).map(Ok);
-            scatter::<F, MAY_SKIP>(gathered, &mut res[..n_cols], drop_first, mask)
+            scatter::<F, MAY_SKIP>(gathered, &mut out[..n_cols], drop_first, mask)
         }),
         Selection::Subset(rows) => {
             let n_rows = indices.len().min(other.len());
             let row = IndexError::new("row", n_rows);
-            row_partials(rows.len(), out, |r, res| {
+            row_partials(rows.len(), out, |r, out| {
                 // Both cut to `n_rows`, here and by value into the `move`
                 // closure, so that the two `get`s compare against one length
                 // and the compiler folds them into one check per row; it
@@ -123,7 +123,7 @@ pub fn transpose_matvec<F: Float, const MAY_SKIP: bool>(
                     let k = k as usize;
                     indices.get(k).zip(other.get(k)).ok_or(row)
                 });
-                scatter::<F, MAY_SKIP>(gathered, &mut res[..n_cols], drop_first, mask)
+                scatter::<F, MAY_SKIP>(gathered, &mut out[..n_cols], drop_first, mask)
             })
         }
     }
@@ -246,13 +246,13 @@ mod tests {
         n_cols: usize,
         drop_first: bool,
     ) -> Vec<f64> {
-        let mut res = vec![0.0; n_cols];
+        let mut out = vec![0.0; n_cols];
         for &k in rows {
             if let Some(col) = column(indices[k as usize], drop_first) {
-                res[col] += d[k as usize];
+                out[col] += d[k as usize];
             }
         }
-        res
+        out
     }
 
     /// Random categories, with some `-1` (missing) when `missing`.
