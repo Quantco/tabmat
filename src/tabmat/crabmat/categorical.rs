@@ -126,22 +126,6 @@ fn sandwich_categorical<'py>(
     })
 }
 
-/// Indicator array (`int32`, one entry per column) of the columns listed in
-/// `cols`.
-#[pyfunction]
-fn get_col_included<'py>(
-    py: Python<'py>,
-    cols: Arg<'py, i32>,
-    n_cols: usize,
-) -> PyResult<PyArrayI32<'py>> {
-    let mask = kernels::col_mask(&ro_slice(&cols), n_cols)?;
-    Ok(mask
-        .into_iter()
-        .map(i32::from)
-        .collect::<Vec<_>>()
-        .into_pyarray(py))
-}
-
 /// CSR `(data, indices, indptr)` of `diag(d) @ cat` for a matrix with a
 /// dropped reference category or missing values: one entry per row whose
 /// (shifted) category is non-negative. `data` has the dtype of `d`, which
@@ -188,7 +172,6 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(transpose_matvec, m)?)?;
     m.add_function(wrap_pyfunction!(matvec, m)?)?;
     m.add_function(wrap_pyfunction!(sandwich_categorical, m)?)?;
-    m.add_function(wrap_pyfunction!(get_col_included, m)?)?;
     m.add_function(wrap_pyfunction!(multiply, m)?)?;
     m.add_function(wrap_pyfunction!(subset_categorical, m)?)?;
     Ok(())

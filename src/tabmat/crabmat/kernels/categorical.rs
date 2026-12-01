@@ -27,7 +27,7 @@ use super::{
     VALIDATE_CHUNK,
 };
 
-/// Indicator of the columns listed in `cols` (`get_col_included` in Cython).
+/// Indicator of the columns listed in `cols`.
 pub fn col_mask(cols: &[i32], n_cols: usize) -> Result<Vec<bool>, IndexError> {
     check_indices(cols, n_cols, "column")?;
     let mut mask = vec![false; n_cols];
