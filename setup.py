@@ -7,6 +7,7 @@ from pathlib import Path
 import numpy as np
 from Cython.Build import cythonize
 from setuptools import Extension, find_packages, setup
+from setuptools_rust import RustExtension
 
 here = path.abspath(path.dirname(__file__))
 
@@ -139,5 +140,12 @@ setup(
             "legacy_implicit_noexcept": True,
         },
     ),
+    rust_extensions=[
+        # All Rust kernels are one extension module (see Cargo.toml) so that
+        # they share one rayon thread pool. `debug` is passed explicitly
+        # because setuptools-rust would otherwise make in-place (editable)
+        # builds debug builds.
+        RustExtension("tabmat.crabmat", path="Cargo.toml", debug=debug_build),
+    ],
     zip_safe=False,
 )

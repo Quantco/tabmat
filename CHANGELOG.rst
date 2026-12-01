@@ -19,6 +19,7 @@ Changelog
 **Other changes:**
 
 - The dense matrix-vector kernels used for row or column restrictions are vectorized along the direction that is not restricted, which makes most restricted products on dense data faster, by up to 2x.
+- tabmat now builds a Rust extension module, ``tabmat.crabmat`` (PyO3 + rayon, built with setuptools-rust), as the first step of moving the compiled kernels from Cython + C++ to Rust. It is empty for now; each kernel family will become a submodule of it as it is ported, so that all Rust kernels share one thread pool. Building from source now requires a Rust toolchain (``cargo``) in addition to a C++ compiler.
 - The C++ kernels are now plain C++17 templates: template parameters and ``if constexpr`` replace the variants that used to be generated with Mako, so ``mako`` is no longer a build dependency and no source files are generated at build time. The generated code is unchanged in structure and the test suite is untouched.
 - :meth:`tabmat.StandardizedMatrix.sandwich` forms one outer product for the terms from the shift, added in place, instead of four ``n_cols x n_cols`` temporaries, which makes it faster for wide matrices.
 - :meth:`tabmat.StandardizedMatrix.transpose_matvec` no longer copies the vector and the shift and scaling factors with fancy indexing when ``rows`` or ``cols`` is ``None``, which makes it about 1.25x faster for a :class:`tabmat.SplitMatrix`.
