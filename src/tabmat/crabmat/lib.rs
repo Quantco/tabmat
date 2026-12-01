@@ -2,18 +2,23 @@
 //!
 //! All Rust kernels are built into this one shared library so that they share
 //! a single copy of rayon (and thus one thread pool, sized once at import) and
-//! of PyO3. Each kernel family gets a binding module of its own that is a
-//! submodule of this one (`tabmat.crabmat.<family>`), which the Python layer
-//! imports the kernels from. No family is ported yet, so the module is empty.
+//! of PyO3. The kernels themselves are plain Rust in the `kernels` directory,
+//! with no PyO3 types; `boundary.rs` holds what the bindings share (dtype
+//! dispatch, argument coercion, error conversion), and each kernel family has
+//! a binding module of its own (so far `categorical`) that is a submodule of
+//! this one, `tabmat.crabmat.categorical` and so on, which the Python layer
+//! imports the kernels from.
 
 use pyo3::prelude::*;
+
+mod boundary;
+mod categorical;
+mod kernels;
 
 /// Creates the submodule `name` with the docstring `doc`, lets `register`
 /// fill it, and makes it importable as `tabmat.crabmat.<name>` (a submodule
 /// created from Rust is only an attribute of its parent until it is entered
 /// into `sys.modules`).
-// Unused until the first kernel family registers its submodule with it.
-#[allow(dead_code)]
 fn add_submodule(
     parent: &Bound<'_, PyModule>,
     name: &str,
@@ -35,6 +40,13 @@ fn add_submodule(
 /// The compiled kernels of tabmat that are written in Rust: one submodule
 /// per matrix type. These functions are not part of the public API.
 #[pymodule(gil_used = false)]
-fn crabmat(_m: &Bound<'_, PyModule>) -> PyResult<()> {
+fn crabmat(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    kernels::init_thread_pool();
+    add_submodule(
+        m,
+        "categorical",
+        "Kernels for :class:`tabmat.CategoricalMatrix` (src/tabmat/crabmat/categorical.rs).",
+        categorical::register,
+    )?;
     Ok(())
 }

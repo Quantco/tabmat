@@ -93,11 +93,6 @@ ext_modules = [
         **extension_args,
     ),
     Extension(
-        name="tabmat.ext.categorical",
-        sources=["src/tabmat/ext/categorical.pyx"],
-        **extension_args,
-    ),
-    Extension(
         name="tabmat.ext.split",
         sources=["src/tabmat/ext/split.pyx"],
         **extension_args,
