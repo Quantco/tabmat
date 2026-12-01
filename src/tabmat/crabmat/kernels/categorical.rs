@@ -42,50 +42,30 @@ fn col_mask_of(cols: Selection<'_>, n_cols: usize) -> Result<Option<Vec<bool>>, 
     }
 }
 
-/// `(indices[k], values[k])` for every row `k` in `rows`, or `Err(row)` for
-/// a `k` beyond the common length of `indices` and `values`: the gather
-/// that feeds [`scatter`] from a row subset.
-#[inline(always)]
-fn gather<'a, F: Float>(
-    rows: &'a [i32],
-    indices: &'a [i32],
-    values: &'a [F],
-    row: IndexError,
-) -> impl Iterator<Item = Result<(i32, F), IndexError>> + 'a {
-    let n_rows = indices.len().min(values.len());
-    let (indices, values) = (&indices[..n_rows], &values[..n_rows]);
-    rows.iter().map(move |&k| {
-        let k = k as usize;
-        if k >= n_rows {
-            Err(row)
-        } else {
-            Ok((indices[k], values[k]))
-        }
-    })
-}
-
-/// `res[col] += val` for every `(index, val)` in `gathered`, `col` being the
-/// column of category `index`, skipping dropped or missing categories and
-/// columns not in `mask`; an `Err` item ends the scatter with that error.
+/// `res[col] += val` for every `(index, val)` pair in `gathered`, `col`
+/// being the column of category `index`, skipping dropped or missing
+/// categories and columns not in `mask`; an `Err` item ends the scatter
+/// with that error.
 /// `res` must be exactly the result (sliced to `n_cols` by the caller) so
 /// that the comparison against its length in `checked_category` also covers
 /// the bounds check of the add; `mask` is cut to the same length here for
 /// the same reason.
 ///
 /// Inlined always: compiled as a function of its own (which LLVM chose for
-/// the [`gather`] instantiation, shared by two callers) the loop no longer
-/// sees that the gathered slices are cut to `n_rows` and keeps a bounds
-/// check per load, two extra compare-and-branch per row in the assembly.
+/// the row-subset instantiation when a second caller shared it) the loop
+/// no longer saw that the gathered slices are cut to `n_rows` and kept a
+/// bounds check per load, two extra compare-and-branch per row in the
+/// assembly.
 #[inline(always)]
-fn scatter<F: Float, const DROP: bool>(
-    gathered: impl Iterator<Item = Result<(i32, F), IndexError>>,
+fn scatter<'a, F: Float, const DROP: bool>(
+    gathered: impl Iterator<Item = Result<(&'a i32, &'a F), IndexError>>,
     res: &mut [F],
     drop_first: i32,
     mask: Option<&[bool]>,
 ) -> Result<(), IndexError> {
     let mask = mask.map(|mask| &mask[..res.len()]);
     for item in gathered {
-        let (index, val) = item?;
+        let (&index, &val) = item?;
         let Some(col) = checked_category::<DROP>(index, drop_first, res.len())? else {
             continue;
         };
@@ -118,16 +98,25 @@ pub fn transpose_matvec<F: Float, const DROP: bool>(
             let other = other
                 .get(r.clone())
                 .ok_or(IndexError::new("row", other.len()))?;
-            let gathered = indices[r]
-                .iter()
-                .zip(other)
-                .map(|(&index, &val)| Ok((index, val)));
+            let gathered = indices[r].iter().zip(other).map(Ok);
             scatter::<F, DROP>(gathered, &mut res[..n_cols], drop_first, mask)
         }),
         Selection::Subset(rows) => {
-            let row = IndexError::new("row", indices.len().min(other.len()));
+            let n_rows = indices.len().min(other.len());
+            let row = IndexError::new("row", n_rows);
             row_partials(rows.len(), out, |r, res| {
-                let gathered = gather(&rows[r], indices, other, row);
+                // Both cut to `n_rows`, here and by value into the `move`
+                // closure, so that the two `get`s compare against one length
+                // and the compiler folds them into one check per row; it
+                // does not through a reference to the cut slices.
+                let (indices, other) = (&indices[..n_rows], &other[..n_rows]);
+                let gathered = rows[r].iter().map(move |&k| {
+                    // `get`'s one bounds check is the row check; a negative
+                    // row wraps to a huge `usize` and fails it like any other
+                    // out-of-range row.
+                    let k = k as usize;
+                    indices.get(k).zip(other.get(k)).ok_or(row)
+                });
                 scatter::<F, DROP>(gathered, &mut res[..n_cols], drop_first, mask)
             })
         }
