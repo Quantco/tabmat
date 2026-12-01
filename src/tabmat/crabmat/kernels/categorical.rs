@@ -20,7 +20,7 @@
 use rayon::prelude::*;
 
 use super::{
-    category_column, check_indices, checked_category, row_partials, Float, IndexError,
+    category_column, check_indices, checked_category, row_partials, Float, IndexError, Selection,
     PARALLEL_MIN_ROWS, VALIDATE_CHUNK,
 };
 
@@ -34,30 +34,31 @@ pub fn col_mask(cols: &[i32], n_cols: usize) -> Result<Vec<bool>, IndexError> {
     Ok(mask)
 }
 
+/// The column mask of a selection, `None` for all columns.
+fn col_mask_of(cols: Selection<'_>, n_cols: usize) -> Result<Option<Vec<bool>>, IndexError> {
+    match cols {
+        Selection::All => Ok(None),
+        Selection::Subset(cols) => col_mask(cols, n_cols).map(Some),
+    }
+}
+
 /// `out[indices[row] - drop_first] += other[row]` over `rows`, restricted to
 /// the columns in `cols`.
-///
-/// `rows` of `None` (or of full length) means all rows and `cols` of `None`
-/// (or of full length) means all columns, as in the Cython original.
 pub fn transpose_matvec<F: Float, const DROP: bool>(
     indices: &[i32],
     other: &[F],
     out: &mut [F],
-    rows: Option<&[i32]>,
-    cols: Option<&[i32]>,
+    rows: Selection<'_>,
+    cols: Selection<'_>,
     drop_first: i32,
 ) -> Result<(), IndexError> {
     let n_cols = out.len();
-    let rows = rows.filter(|r| r.len() != indices.len());
-    let mask = cols
-        .filter(|c| c.len() != n_cols)
-        .map(|c| col_mask(c, n_cols))
-        .transpose()?;
+    let mask = col_mask_of(cols, n_cols)?;
     let mask = mask.as_deref();
     let category = IndexError::new("category", n_cols);
 
     match rows {
-        None => row_partials(indices.len(), out, move |r, res| {
+        Selection::All => row_partials(indices.len(), out, move |r, res| {
             let other = other
                 .get(r.clone())
                 .ok_or(IndexError::new("row", other.len()))?;
@@ -73,7 +74,7 @@ pub fn transpose_matvec<F: Float, const DROP: bool>(
             }
             Ok(())
         }),
-        Some(rows) => {
+        Selection::Subset(rows) => {
             let n_rows = indices.len().min(other.len());
             let (indices, other) = (&indices[..n_rows], &other[..n_rows]);
             let row = IndexError::new("row", n_rows);
@@ -100,16 +101,16 @@ pub fn transpose_matvec<F: Float, const DROP: bool>(
 }
 
 /// `out[i] += other[indices[i] - drop_first]` for every row of `indices`,
-/// skipping negative indices and, if `cols` is given, columns not in it.
+/// skipping negative indices and columns not in `cols`.
 pub fn matvec<F: Float, const DROP: bool>(
     indices: &[i32],
     other: &[F],
     out: &mut [F],
-    cols: Option<&[i32]>,
+    cols: Selection<'_>,
     drop_first: i32,
 ) -> Result<(), IndexError> {
     let n_cols = other.len();
-    let mask = cols.map(|c| col_mask(c, n_cols)).transpose()?;
+    let mask = col_mask_of(cols, n_cols)?;
     let mask = mask.as_deref();
     let category = IndexError::new("category", n_cols);
     out.par_chunks_mut(VALIDATE_CHUNK)
@@ -287,20 +288,32 @@ mod tests {
                                     &indices,
                                     &other,
                                     &mut t,
-                                    Some(&rows),
-                                    Some(&cols),
+                                    Selection::Subset(&rows),
+                                    Selection::Subset(&cols),
                                     1,
                                 )
                                 .unwrap();
-                                matvec::<f64, true>(&indices, &v_cols, &mut m, Some(&cols), 1)
-                                    .unwrap();
+                                matvec::<f64, true>(
+                                    &indices,
+                                    &v_cols,
+                                    &mut m,
+                                    Selection::Subset(&cols),
+                                    1,
+                                )
+                                .unwrap();
                                 sandwich::<f64, true>(&indices, &other, &rows, &mut s, 1).unwrap();
                             } else {
                                 transpose_matvec::<f64, false>(
-                                    &indices, &other, &mut t, None, None, 0,
+                                    &indices,
+                                    &other,
+                                    &mut t,
+                                    Selection::All,
+                                    Selection::All,
+                                    0,
                                 )
                                 .unwrap();
-                                matvec::<f64, false>(&indices, &v_cols, &mut m, None, 0).unwrap();
+                                matvec::<f64, false>(&indices, &v_cols, &mut m, Selection::All, 0)
+                                    .unwrap();
                                 sandwich::<f64, false>(&indices, &other, &rows, &mut s, 0).unwrap();
                             }
                             (t, m, s)
@@ -351,11 +364,11 @@ mod tests {
         let indices = [0, 1, 5];
         let v = [1.0; 3];
         let mut out = [0.0; 3];
-        assert!(transpose_matvec::<f64, false>(&indices, &v, &mut out, None, None, 0).is_err());
-        assert!(
-            transpose_matvec::<f64, true>(&indices, &v, &mut out, Some(&[0, 7]), None, 1).is_err()
-        );
-        assert!(matvec::<f64, false>(&indices, &v, &mut out, None, 0).is_err());
+        let all = Selection::All;
+        assert!(transpose_matvec::<f64, false>(&indices, &v, &mut out, all, all, 0).is_err());
+        let rows = Selection::Subset(&[0, 7]);
+        assert!(transpose_matvec::<f64, true>(&indices, &v, &mut out, rows, all, 1).is_err());
+        assert!(matvec::<f64, false>(&indices, &v, &mut out, all, 0).is_err());
         assert!(sandwich::<f64, false>(&indices, &v, &[0, 1, 2], &mut out, 0).is_err());
         assert!(col_mask(&[0, 3], 3).is_err());
     }

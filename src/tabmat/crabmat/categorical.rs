@@ -15,6 +15,7 @@ use pyo3::prelude::*;
 
 use crate::boundary::{for_float, ro_slice, rw_array, with_drop, with_dtype, with_rw_slice, Arg};
 use crate::kernels::categorical as kernels;
+use crate::kernels::Selection;
 
 type PyArrayI32<'py> = Bound<'py, PyArray1<i32>>;
 
@@ -22,8 +23,8 @@ type PyArrayI32<'py> = Bound<'py, PyArray1<i32>>;
 ///
 /// `indices` are the categories of the rows, `out` has one entry per column
 /// of the matrix and the dtype of `v`. `rows` and `cols` restrict the
-/// product (`None` for all); the entries of `out` for columns not in `cols`
-/// are left as they are.
+/// product (`None`, or an array of full length, for all); the entries of
+/// `out` for columns not in `cols` are left as they are.
 #[pyfunction]
 #[pyo3(signature = (indices, v, out, rows = None, cols = None, drop_first = false, has_missings = false))]
 #[allow(clippy::too_many_arguments)]
@@ -46,8 +47,9 @@ fn transpose_matvec<'py>(
         let v = ro_slice(&v);
         let mut out = rw_array::<F>(out, "out")?;
         with_rw_slice(&mut out, |out| {
+            let rows = Selection::new(rows.as_deref(), indices.len());
+            let cols = Selection::new(cols.as_deref(), out.len());
             py.detach(|| {
-                let (rows, cols) = (rows.as_deref(), cols.as_deref());
                 with_drop!(drop, DROP, drop_first => kernels::transpose_matvec::<F, DROP>(&indices, &v, out, rows, cols, drop_first))
             })
         })?;
@@ -82,8 +84,9 @@ fn matvec<'py>(
             if out.len() != indices.len() {
                 return Err(PyValueError::new_err("out must have one entry per row of the matrix"));
             }
+            let cols = Selection::new(cols.as_deref(), v.len());
             py.detach(|| {
-                with_drop!(drop, DROP, drop_first => kernels::matvec::<F, DROP>(&indices, &v, out, cols.as_deref(), drop_first))
+                with_drop!(drop, DROP, drop_first => kernels::matvec::<F, DROP>(&indices, &v, out, cols, drop_first))
             })?;
             Ok(())
         })

@@ -162,6 +162,38 @@ pub fn check_indices<I: Index>(
 pub const VALIDATE_CHUNK: usize = 1024;
 
 // ---------------------------------------------------------------------------
+// Row and column selections
+// ---------------------------------------------------------------------------
+
+/// The rows or columns a product runs over: all of them, or the ones listed
+/// in an index array, in that order.
+///
+/// The kernels match on it once per call, outside their loops, so that the
+/// loop over all entries is a plain sequential walk with no indirection and
+/// no index to check, and only the loop over a subset gathers through the
+/// index array and checks each index against the axis.
+#[derive(Clone, Copy, Debug)]
+pub enum Selection<'a> {
+    /// Every entry of the axis, in order.
+    All,
+    /// The entries listed, in that order.
+    Subset(&'a [i32]),
+}
+
+impl<'a> Selection<'a> {
+    /// The selection a Python argument stands for: `None` is every entry,
+    /// and so is an index array with one entry per element of the axis
+    /// (judged by its length alone, as in the Cython original; the Python
+    /// layer passes `None` in that case anyway).
+    pub fn new(subset: Option<&'a [i32]>, axis_len: usize) -> Self {
+        match subset {
+            Some(idx) if idx.len() != axis_len => Selection::Subset(idx),
+            _ => Selection::All,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Categorical indices
 // ---------------------------------------------------------------------------
 
