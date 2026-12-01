@@ -11,17 +11,17 @@
 //! results).
 //!
 //! The categories are part of the data the kernels stream through, so they
-//! are checked in the loop ([`checked_category`]), and the data arrays and
-//! the result are sliced to the checked lengths beforehand so that the one
-//! comparison per row elides the bounds checks of the loads and the
-//! scatter. The scatter kernels are parallelised with [`row_partials`] (with
-//! `move` closures, see there), the gather of `matvec` over chunks of rows.
+//! are checked in the loop, by the `get` that indexes with them, and the
+//! other arrays are sliced to the same length beforehand so that this one
+//! comparison per row also covers their accesses. The scatter kernels are
+//! parallelised with [`row_partials`], the gather of `matvec` over chunks
+//! of rows.
 
 use rayon::prelude::*;
 
 use super::{
-    category_column, check_indices, checked_category, row_partials, Float, IndexError, Selection,
-    PARALLEL_MIN_ROWS, VALIDATE_CHUNK,
+    category_column, check_indices, row_partials, Float, IndexError, Selection, PARALLEL_MIN_ROWS,
+    VALIDATE_CHUNK,
 };
 
 /// Indicator of the columns listed in `cols` (`get_col_included` in Cython).
@@ -46,10 +46,9 @@ fn col_mask_of(cols: Selection<'_>, n_cols: usize) -> Result<Option<Vec<bool>>, 
 /// being the column of category `index`, skipping dropped or missing
 /// categories and columns not in `mask`; an `Err` item ends the scatter
 /// with that error.
-/// `res` must be exactly the result (sliced to `n_cols` by the caller) so
-/// that the comparison against its length in `checked_category` also covers
-/// the bounds check of the add; `mask` is cut to the same length here for
-/// the same reason.
+/// `res` must be exactly the result (sliced to `n_cols` by the caller) and
+/// `mask` is cut to the same length here, so that the one bounds check of
+/// `get_mut` also covers the mask lookup.
 ///
 /// Inlined always: compiled as a function of its own (which LLVM chose for
 /// the row-subset instantiation when a second caller shared it) the loop
@@ -63,14 +62,18 @@ fn scatter<'a, F: Float, const DROP: bool>(
     drop_first: i32,
     mask: Option<&[bool]>,
 ) -> Result<(), IndexError> {
-    let mask = mask.map(|mask| &mask[..res.len()]);
+    let n_cols = res.len();
+    let mask = mask.map(|mask| &mask[..n_cols]);
     for item in gathered {
         let (&index, &val) = item?;
-        let Some(col) = checked_category::<DROP>(index, drop_first, res.len())? else {
+        let Some(col) = category_column::<DROP>(index, drop_first) else {
             continue;
         };
+        let target = res
+            .get_mut(col)
+            .ok_or(IndexError::new("category", n_cols))?;
         if mask.is_none_or(|m| m[col]) {
-            res[col] += val;
+            *target += val;
         }
     }
     Ok(())
@@ -146,11 +149,12 @@ pub fn matvec<F: Float, const DROP: bool>(
         .with_min_len(PARALLEL_MIN_ROWS / VALIDATE_CHUNK)
         .try_for_each(move |(out, indices)| {
             for (o, &index) in out.iter_mut().zip(indices) {
-                let Some(col) = checked_category::<DROP>(index, drop_first, n_cols)? else {
+                let Some(col) = category_column::<DROP>(index, drop_first) else {
                     continue;
                 };
+                let val = other.get(col).ok_or(IndexError::new("category", n_cols))?;
                 if mask.is_none_or(|m| m[col]) {
-                    *o += other[col];
+                    *o += *val;
                 }
             }
             Ok(())

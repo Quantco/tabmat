@@ -203,6 +203,12 @@ impl<'a> Selection<'a> {
 /// category, or `-1` for a missing value) skips the row; without `DROP` the
 /// index is the column and there is no check at all, which is what makes
 /// the plain kernels fast.
+///
+/// The column is not checked against the number of columns here: the
+/// kernels index with it through `get(..).ok_or(..)?`, so that bounds check
+/// is the error, done once per row on data the loop reads anyway
+/// (validating chunks of categories up front instead measured up to 2x
+/// slower).
 #[inline(always)]
 pub fn category_column<const DROP: bool>(index: i32, drop_first: i32) -> Option<usize> {
     if DROP {
@@ -210,27 +216,6 @@ pub fn category_column<const DROP: bool>(index: i32, drop_first: i32) -> Option<
         (col >= 0).then_some(col as usize)
     } else {
         Some(index as usize)
-    }
-}
-
-/// The column a row with category `index` contributes to: `Ok(None)` for
-/// a skipped row ([`category_column`]), an error for a column at or beyond
-/// `n_cols`. This is the one check the categorical kernels do per row, and
-/// the comparison against `n_cols` is also what lets the compiler drop the
-/// bounds check of the access that follows, into an array sliced to
-/// `n_cols` beforehand (`&mut res[..n_cols]` in the callers, which is why
-/// those reslices are there). Validating chunks of categories up front
-/// instead measured up to 2x slower: the categories are read anyway, so
-/// the check in the loop is free.
-#[inline(always)]
-pub fn checked_category<const DROP: bool>(
-    index: i32,
-    drop_first: i32,
-    n_cols: usize,
-) -> Result<Option<usize>, IndexError> {
-    match category_column::<DROP>(index, drop_first) {
-        Some(col) if col >= n_cols => Err(IndexError::new("category", n_cols)),
-        col => Ok(col),
     }
 }
 
