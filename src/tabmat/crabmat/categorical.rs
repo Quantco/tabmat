@@ -42,6 +42,7 @@ fn transpose_matvec<'py>(
     let rows = rows.as_ref().map(|a| ro_slice(a));
     let cols = cols.as_ref().map(|a| ro_slice(a));
     let drop = drop_first || has_missings;
+    let drop_first = drop_first as i32;
     for_float!(v, "v", F => {
         let v = v.extract::<PyReadonlyArray1<F>>()?;
         let v = ro_slice(&v);
@@ -50,7 +51,7 @@ fn transpose_matvec<'py>(
             let rows = Selection::new(rows.as_deref(), indices.len());
             let cols = Selection::new(cols.as_deref(), out.len());
             py.detach(|| {
-                with_drop!(drop, DROP, drop_first => kernels::transpose_matvec::<F, DROP>(&indices, &v, out, rows, cols, drop_first))
+                with_drop!(drop, DROP => kernels::transpose_matvec::<F, DROP>(&indices, &v, out, rows, cols, drop_first))
             })
         })?;
         Ok(())
@@ -76,6 +77,7 @@ fn matvec<'py>(
     let indices = ro_slice(&indices);
     let cols = cols.as_ref().map(|a| ro_slice(a));
     let drop = drop_first || has_missings;
+    let drop_first = drop_first as i32;
     for_float!(v, "v", F => {
         let v = v.extract::<PyReadonlyArray1<F>>()?;
         let v = ro_slice(&v);
@@ -86,7 +88,7 @@ fn matvec<'py>(
             }
             let cols = Selection::new(cols.as_deref(), v.len());
             py.detach(|| {
-                with_drop!(drop, DROP, drop_first => kernels::matvec::<F, DROP>(&indices, &v, out, cols, drop_first))
+                with_drop!(drop, DROP => kernels::matvec::<F, DROP>(&indices, &v, out, cols, drop_first))
             })?;
             Ok(())
         })
@@ -112,13 +114,14 @@ fn sandwich_categorical<'py>(
     let indices = ro_slice(&indices);
     let rows = ro_slice(&rows);
     let drop = drop_first || has_missings;
+    let drop_first = drop_first as i32;
     for_float!(d, "d", F => {
         let d = d.extract::<PyReadonlyArray1<F>>()?;
         let d = ro_slice(&d);
         let mut res = vec![F::default(); n_cols];
         let rows = Selection::new(Some(&rows), indices.len());
         py.detach(|| {
-            with_drop!(drop, DROP, drop_first => kernels::transpose_matvec::<F, DROP>(&indices, &d, &mut res, rows, Selection::All, drop_first))
+            with_drop!(drop, DROP => kernels::transpose_matvec::<F, DROP>(&indices, &d, &mut res, rows, Selection::All, drop_first))
         })?;
         Ok(res.into_pyarray(py).into_any())
     })

@@ -69,7 +69,8 @@ fn gather<'a, F: Float>(
 /// columns not in `mask`; an `Err` item ends the scatter with that error.
 /// `res` must be exactly the result (sliced to `n_cols` by the caller) so
 /// that the comparison against its length in `checked_category` also covers
-/// the bounds check of the add.
+/// the bounds check of the add; `mask` is cut to the same length here for
+/// the same reason.
 ///
 /// Inlined always: compiled as a function of its own (which LLVM chose for
 /// the [`gather`] instantiation, shared by two callers) the loop no longer
@@ -81,11 +82,11 @@ fn scatter<F: Float, const DROP: bool>(
     res: &mut [F],
     drop_first: i32,
     mask: Option<&[bool]>,
-    category: IndexError,
 ) -> Result<(), IndexError> {
+    let mask = mask.map(|mask| &mask[..res.len()]);
     for item in gathered {
         let (index, val) = item?;
-        let Some(col) = checked_category::<DROP>(index, drop_first, res.len(), category)? else {
+        let Some(col) = checked_category::<DROP>(index, drop_first, res.len())? else {
             continue;
         };
         if mask.is_none_or(|m| m[col]) {
@@ -111,10 +112,9 @@ pub fn transpose_matvec<F: Float, const DROP: bool>(
     let n_cols = out.len();
     let mask = col_mask_of(cols, n_cols)?;
     let mask = mask.as_deref();
-    let category = IndexError::new("category", n_cols);
 
     match rows {
-        Selection::All => row_partials(indices.len(), out, move |r, res| {
+        Selection::All => row_partials(indices.len(), out, |r, res| {
             let other = other
                 .get(r.clone())
                 .ok_or(IndexError::new("row", other.len()))?;
@@ -122,13 +122,13 @@ pub fn transpose_matvec<F: Float, const DROP: bool>(
                 .iter()
                 .zip(other)
                 .map(|(&index, &val)| Ok((index, val)));
-            scatter::<F, DROP>(gathered, &mut res[..n_cols], drop_first, mask, category)
+            scatter::<F, DROP>(gathered, &mut res[..n_cols], drop_first, mask)
         }),
         Selection::Subset(rows) => {
             let row = IndexError::new("row", indices.len().min(other.len()));
-            row_partials(rows.len(), out, move |r, res| {
+            row_partials(rows.len(), out, |r, res| {
                 let gathered = gather(&rows[r], indices, other, row);
-                scatter::<F, DROP>(gathered, &mut res[..n_cols], drop_first, mask, category)
+                scatter::<F, DROP>(gathered, &mut res[..n_cols], drop_first, mask)
             })
         }
     }
@@ -145,15 +145,16 @@ pub fn matvec<F: Float, const DROP: bool>(
 ) -> Result<(), IndexError> {
     let n_cols = other.len();
     let mask = col_mask_of(cols, n_cols)?;
-    let mask = mask.as_deref();
-    let category = IndexError::new("category", n_cols);
+    let mask = mask.as_deref().map(|mask| &mask[..n_cols]);
+    // `move`: captured by reference, rayon's loop reloads `drop_first`,
+    // `n_cols` and the mask from the closure on every row (four loads per
+    // row in the assembly, 1.15-1.3x slower at one thread).
     out.par_chunks_mut(VALIDATE_CHUNK)
         .zip(indices.par_chunks(VALIDATE_CHUNK))
         .with_min_len(PARALLEL_MIN_ROWS / VALIDATE_CHUNK)
         .try_for_each(move |(out, indices)| {
             for (o, &index) in out.iter_mut().zip(indices) {
-                let Some(col) = checked_category::<DROP>(index, drop_first, n_cols, category)?
-                else {
+                let Some(col) = checked_category::<DROP>(index, drop_first, n_cols)? else {
                     continue;
                 };
                 if mask.is_none_or(|m| m[col]) {
