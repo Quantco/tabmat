@@ -14,9 +14,8 @@
 //! where it is cheapest for the kernel at hand: up front with a vectorised
 //! pass ([`check_indices`]) when the kernel does a whole row or column of
 //! work per index entry, so that the pass is negligible (the dense kernels
-//! still index with bounds checks after it: dropping them measured nothing,
-//! except 8% on the row gather of the sandwich for a row subset of a
-//! C-ordered matrix); in L1-sized sub-chunks of the index array when
+//! still index with bounds checks after it); in L1-sized sub-chunks of the
+//! index array when
 //! the kernel does only a few operations per entry, where a separate pass over
 //! the whole array was measured to cost 20% of the memory traffic; and as a
 //! bounds check in the loop when the index is part of the data stream the loop
@@ -27,8 +26,9 @@
 //! The kernels run on rayon's global thread pool (the bindings release the
 //! GIL around them). Where threads accumulate into the same output, each gets
 //! a private copy that is summed afterwards in thread order
-//! ([`partial_sums`], and [`row_partials`] over row ranges): the result then only depends on the number of threads,
-//! not on their timing (the C++ kernels used atomic adds). Measured against
+//! ([`partial_sums`], and [`row_partials`] over row ranges): the result then
+//! only depends on the number of threads, not on their timing (the C++
+//! kernels used atomic adds). Measured against
 //! rayon's own `fold`/`reduce` this costs nothing and is deterministic by
 //! construction.
 //!
@@ -197,21 +197,17 @@ impl_simd_float!(
 // ---------------------------------------------------------------------------
 //
 // The inner loops of the dense matrix-vector products, written once against
-// `pulp` so that they run with the vector width and FMA of the instruction set
-// detected at run time. They work on *lanes*: contiguous runs of a dense
-// matrix, its columns or its rows, whichever its layout makes contiguous.
-// There are two of them, for the two directions a product can take over a set
-// of lanes: [`dot_lanes`] reduces every lane to one number, [`axpy_lanes`] adds
-// multiples of the lanes to one vector. Both take `N` lanes at a time, so that
-// a pass over the vector they share (the weights of the dot products, the
-// result of the axpy) serves `N` lanes.
+// `pulp`. They work on *lanes*, the contiguous columns or rows of a dense
+// matrix: [`dot_lanes`] reduces every lane to one number, [`axpy_lanes`] adds
+// multiples of the lanes to one vector, both `N` lanes at a time; the `_at`
+// forms read lanes that are not slices entry by entry, with the same
+// arithmetic per lane.
 //
 // The kernels subtract a center from the entries as they read them
-// ([`Center`], one per lane), which is how the products compute with `X - center` without
+// ([`Center`]), which is how the products compute with `X - center` without
 // copying `X` (expanding into `X @ v - center @ v` would cancel for a large
 // center). With `SQUARE` they square the centered entries, which gives the
-// weighted sums of squares of the standardisation. The summation order is
-// fixed, so the results are deterministic.
+// weighted sums of squares of the standardisation.
 
 /// The center that a lane kernel subtracts from the entries of one lane.
 pub trait Center<F: SimdFloat>: Copy {
