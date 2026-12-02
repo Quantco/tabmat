@@ -21,33 +21,39 @@
 //! `thresh1d = 32`, `kratio = 16`, `innerblock = 128` and
 //! `kstep = kratio * thresh1d = 512`:
 //!
-//! - for each block of `kstep` columns of `out` (`Cj`) and each block of
-//!   `kstep` selected rows of `X` (`Rk`), the d-scaled, centered columns of
-//!   that block are packed k-contiguously into the `R` panel (one
-//!   `kstep`-strided column per `out` column);
-//! - for each block of `thresh1d` rows of `out` at or below the diagonal
-//!   (`Ci >= Cj`) the centered columns are packed the same way into an `L`
-//!   panel, and `dense_base` multiplies the panels in `innerblock`-sized
-//!   cache blocks;
+//! - for each block `Rk` of `kstep` selected rows of `X`, the selected,
+//!   centered columns over those rows are made contiguous: the `L` panel, one
+//!   slice per column of `out`. A column is packed
+//!   ([`Centered::pack_column`]), or simply borrowed from `X` when `X`
+//!   already holds it like that (contiguous columns, all rows, no center);
+//! - for each block `Cj` of `kstep` columns of `out`, the `L` columns of
+//!   `Cj` times `d` are packed into the `R` panel, a contiguous multiply;
+//! - for each block `Ci` of `thresh1d` rows of `out` at or below the diagonal
+//!   (`Ci >= Cj`), [`DenseBase`] adds the dot products of the `L` columns of
+//!   `Ci` with the `R` columns to `out[Ci, Cj]`, in `innerblock`-sized cache
+//!   blocks;
 //! - each cache block is tiled with register tiles of `IB x JB` accumulators
-//!   (4x4 where it fits, 2 and 1 for the remainders), see [`dense_tile`]. The
-//!   sweep over tile columns is clipped at `i + IB` so that only the lower
-//!   triangle is accumulated.
+//!   (4x4 where it fits, 2 and 1 for the remainders), see [`dot_tile`]. The
+//!   sweep over tile columns is clipped at the diagonal so that only the
+//!   lower triangle is accumulated.
 //!
-//! The kernel is written as three stages: the block walk ([`walk`] over a
-//! [`SandwichPlan`] of the `(Cj, Rk, Ci)` blocks), the packing of the
-//! panels ([`PanelSource`]) and the arithmetic ([`dense_base`] and the
-//! tile). The walk is the same whichever level the threads split
-//! ([`Split`]), which depends on the shape: when `X` is tall and narrow
+//! That the two panels are the same columns, once with and once without
+//! `d`, is what keeps the packing cheap: every entry of `X` is gathered at
+//! most once per call (the C++ version that this replaces gathered each
+//! panel from `X` separately, the `L` one again for every `Cj`). The
+//! arithmetic and its order are the ones of the C++.
+//!
+//! The walk ([`Sandwich::walk`]) is the same whichever level the threads
+//! split ([`Split`]), which depends on the shape: when `X` is tall and narrow
 //! (`in_n / kstep > out_m / thresh1d`, "k-parallel") the threads split the
-//! `Rk` blocks statically, each walking its share with its own `R` and `L`
-//! panels into its own partial `out`, and the partials are summed at the end
-//! in worker order ([`partial_sums`]); otherwise ("column parallel") the
-//! `R` panel is shared and packed in parallel, and the threads split the row
-//! blocks `Ci`, each with its own `L` panel from a pool. The C++ version
-//! that this replaces accumulated the k-parallel partial sums into one
-//! `out` with atomic adds; per-thread partials make the result independent
-//! of thread timing at the cost of one `out`-sized buffer per thread.
+//! `Rk` blocks statically, each walking its share with its own panels into
+//! its own partial `out`, and the partials are summed at the end in worker
+//! order ([`partial_sums`]); otherwise ("column parallel") there is one walk
+//! whose panels are packed in parallel and whose row blocks `Ci` are split
+//! between the threads. The C++ accumulated the k-parallel partial sums into
+//! one `out` with atomic adds; per-thread partials make the result
+//! independent of thread timing at the cost of one `out`-sized buffer per
+//! thread.
 //!
 //! The register tile is written against the `pulp` crate: portable SIMD
 //! with runtime dispatch (NEON on aarch64, SSE/AVX2 chosen at run time on
@@ -68,260 +74,189 @@
 //! on one thread, since starting the threads would cost more than the
 //! product.
 
+use std::iter::StepBy;
 use std::ops::Range;
-use std::sync::Mutex;
 
-use ndarray::ArrayViewMut2;
+use ndarray::{s, ArrayViewMut2, Axis};
 use pulp::{Arch, Simd, WithSimd};
 use rayon::prelude::*;
 
 use super::{
-    centered_axpy, centered_axpy4, centered_axpy_vc, centered_dot, centered_dot_vc,
-    mirror_lower_triangle, partial_sums, Blocks, Centered, Float, PanelSource, SimdFloat,
+    centered_axpy, centered_axpy4, centered_axpy_vc, centered_dot, centered_dot_vc, for_each,
+    mirror_lower_triangle, partial_sums, Blocks, Centered, Float, RowBlock, SimdFloat,
 };
 
 // ---------------------------------------------------------------------------
 // Sandwich: the register tile
 // ---------------------------------------------------------------------------
 
-/// The packed panels of one `(Rk, Cj, Ci)` block.
+/// The micro-kernel: the `IB x JB` dot products `l[ir] . r[jr]` of columns
+/// that all have the same length.
 ///
-/// `l` holds the centered `X` columns for the rows of `out` from `imin2`,
-/// `r` the d-scaled centered columns for the columns of `out` from `jmin2`.
-/// Both are k-contiguous with `kstep` elements between columns, of which
-/// the first `klen` are in use.
-#[derive(Clone, Copy)]
-struct Panels<'a, F> {
-    r: &'a [F],
-    l: &'a [F],
-    imin2: usize,
-    jmin2: usize,
-    klen: usize,
-    kstep: usize,
-}
-
-impl<F> Panels<'_, F> {
-    #[inline(always)]
-    fn lcol(&self, i: usize) -> &[F] {
-        &self.l[(i - self.imin2) * self.kstep..][..self.klen]
-    }
-    #[inline(always)]
-    fn rcol(&self, j: usize) -> &[F] {
-        &self.r[(j - self.jmin2) * self.kstep..][..self.klen]
-    }
-}
-
-/// The rows `[row0, row0 + data.len() / out_m)` of a row-major `out`
-/// matrix with `out_m` columns.
-struct OutBlock<'a, F> {
-    data: &'a mut [F],
-    out_m: usize,
-    row0: usize,
-}
-
-impl<F: Float> OutBlock<'_, F> {
-    #[inline(always)]
-    fn add(&mut self, i: usize, j: usize, v: F) {
-        self.data[(i - self.row0) * self.out_m + j] += v;
-    }
-}
-
-/// The micro-kernel: accumulates the `IB x JB` tile of
-/// `out[i:i+IB, j:j+JB]` over the `klen` packed rows of the panels.
-///
-/// This is `dense_tile` of the C++ version, instruction for instruction:
-/// `acc[ir][jr]` is the `IB x JB` array of `accumsimd` vector registers;
-/// the main loop loads one vector of each of the `IB` `L` columns and the
-/// `JB` `R` columns per step and issues `IB * JB` fused multiply-adds (16
-/// for the 4x4 tile); the vectors are then summed horizontally, the scalar
-/// remainder of `klen` that does not fill a vector is added, and the tile is
-/// added to `out`. Unlike the C++, the add into `out` is never atomic: the
-/// k-parallel driver gives every thread its own `out`.
+/// `acc` is an `IB x JB` array of vector registers; the main loop loads one
+/// vector of each of the `IB + JB` columns per step and issues `IB * JB`
+/// fused multiply-adds (16 for the 4x4 tile, on 8 loads). The vectors are
+/// then summed horizontally and the tails that do not fill a vector added.
 #[inline(always)]
-#[allow(clippy::needless_range_loop)] // index loops on purpose: they mirror the C++ tile
-fn dense_tile<S: Simd, F: SimdFloat, const IB: usize, const JB: usize>(
+fn dot_tile<S: Simd, F: SimdFloat, const IB: usize, const JB: usize>(
     simd: S,
-    p: Panels<'_, F>,
-    out: &mut OutBlock<'_, F>,
-    i: usize,
-    j: usize,
-) {
-    let lcols: [&[F]; IB] = std::array::from_fn(|ir| p.lcol(i + ir));
-    let rcols: [&[F]; JB] = std::array::from_fn(|jr| p.rcol(j + jr));
+    l: [&[F]; IB],
+    r: [&[F]; JB],
+) -> [[F; JB]; IB] {
+    let (lv, lt) = unzip(l.map(F::as_simd::<S>));
+    let (rv, rt) = unzip(r.map(F::as_simd::<S>));
+    // The columns have one length, so their vector parts and tails do too;
+    // slicing them to it lets the compiler drop the bounds checks below.
+    let (n_vec, n_tail) = (lv[0].len(), lt[0].len());
+    let (lv, rv) = (lv.map(|v| &v[..n_vec]), rv.map(|v| &v[..n_vec]));
+    let (lt, rt) = (lt.map(|t| &t[..n_tail]), rt.map(|t| &t[..n_tail]));
 
-    // The columns all have `klen` elements, so the vector parts all have the
-    // same length; slicing them to it lets the compiler drop the bounds
-    // checks in the loop below.
-    let lv: [&[F::Vec<S>]; IB] = lcols.map(|c| F::as_simd::<S>(c).0);
-    let rv: [&[F::Vec<S>]; JB] = rcols.map(|c| F::as_simd::<S>(c).0);
-    let nvec = lv[0].len();
-    let lv = lv.map(|v| &v[..nvec]);
-    let rv = rv.map(|v| &v[..nvec]);
-
-    // main simd inner loop
     let mut acc = [[F::zero(simd); JB]; IB];
-    for k in 0..nvec {
-        for ir in 0..IB {
-            let xl = lv[ir][k];
-            for jr in 0..JB {
-                acc[ir][jr] = F::mul_add(simd, xl, rv[jr][k], acc[ir][jr]);
+    for k in 0..n_vec {
+        for (acc, lv) in acc.iter_mut().zip(lv) {
+            for (acc, rv) in acc.iter_mut().zip(rv) {
+                *acc = F::mul_add(simd, lv[k], rv[k], *acc);
             }
         }
     }
-
-    // horizontal sum of the simd blocks
-    let mut sums = [[F::default(); JB]; IB];
-    for ir in 0..IB {
-        for jr in 0..JB {
-            sums[ir][jr] = F::reduce_sum(simd, acc[ir][jr]);
-        }
-    }
-
-    // remainder loop handling the entries that can't be handled in a
-    // simd_size stride
-    for k in nvec * F::lanes::<S>()..p.klen {
-        for ir in 0..IB {
-            let xl = lcols[ir][k];
-            for jr in 0..JB {
-                sums[ir][jr] += xl * rcols[jr][k];
+    let mut sums = acc.map(|row| row.map(|v| F::reduce_sum(simd, v)));
+    for k in 0..n_tail {
+        for (sums, lt) in sums.iter_mut().zip(lt) {
+            for (sum, rt) in sums.iter_mut().zip(rt) {
+                *sum += lt[k] * rt[k];
             }
         }
     }
-
-    // add to the output array
-    for ir in 0..IB {
-        for jr in 0..JB {
-            out.add(i + ir, j + jr, sums[ir][jr]);
-        }
-    }
+    sums
 }
 
-/// Sweeps `j` over `[jmin, jmaxinner)` in steps of `JB` for the rows
-/// `i..i+IB`, starting from the current `j` and advancing it. The remainder
-/// that does not fit a `JB`-wide tile is left for the caller's next,
-/// narrower `JB`.
+/// An array of pairs as a pair of arrays.
 #[inline(always)]
-fn dense_tile_cols<S: Simd, F: SimdFloat, const IB: usize, const JB: usize>(
-    simd: S,
-    p: Panels<'_, F>,
-    out: &mut OutBlock<'_, F>,
-    i: usize,
-    j: &mut usize,
-    jmin: usize,
-    jmaxinner: usize,
-) {
-    let jmaxblock = jmin + ((jmaxinner - jmin) / JB) * JB;
-    while *j < jmaxblock {
-        dense_tile::<S, F, IB, JB>(simd, p, out, i, *j);
-        *j += JB;
-    }
+fn unzip<A: Copy, B: Copy, const N: usize>(pairs: [(A, B); N]) -> ([A; N], [B; N]) {
+    (pairs.map(|p| p.0), pairs.map(|p| p.1))
 }
 
-/// Sweeps `i` over `[imin, imax)` in steps of `IB`, starting from the
-/// current `i` and advancing it. Only the lower triangle (`j <= i`) of `out`
-/// is computed, so the `j` sweep is clipped at `i + IB`.
+/// The starts of the `width`-wide tiles that fit in `range`, and the rest of
+/// the range, which is left for a narrower tile.
+#[inline(always)]
+fn tiles(range: Range<usize>, width: usize) -> (StepBy<Range<usize>>, Range<usize>) {
+    let end = range.start + range.len() / width * width;
+    ((range.start..end).step_by(width), end..range.end.max(end))
+}
+
+/// `out[i..i + IB, cols] += l . r[cols]` in tiles `JB` columns wide; returns
+/// the columns that are left over.
+#[inline(always)]
+fn tile_cols<S: Simd, F: SimdFloat, const IB: usize, const JB: usize>(
+    simd: S,
+    l: [&[F]; IB],
+    r: &[&[F]],
+    out: &mut ArrayViewMut2<'_, F>,
+    i: usize,
+    cols: Range<usize>,
+) -> Range<usize> {
+    let (tiled, rest) = tiles(cols, JB);
+    for j in tiled {
+        let r: [&[F]; JB] = std::array::from_fn(|jr| r[j + jr]);
+        let sums = dot_tile(simd, l, r);
+        for (ir, sums) in sums.iter().enumerate() {
+            for (jr, &sum) in sums.iter().enumerate() {
+                out[[i + ir, j + jr]] += sum;
+            }
+        }
+    }
+    rest
+}
+
+/// `out[rows, cols] += l[rows] . r[cols]` in tiles `IB` rows high, each row
+/// of tiles in the widest tiles that fit; returns the rows that are left
+/// over. Only the lower triangle is computed: column `diag` of `out` is on
+/// the diagonal for its row 0, so the sweep over the columns of the rows
+/// `i..i + IB` stops at `diag + i + IB`.
 #[inline(always)]
 #[allow(clippy::too_many_arguments)]
-fn dense_tile_rows<S: Simd, F: SimdFloat, const IB: usize>(
+fn tile_rows<S: Simd, F: SimdFloat, const IB: usize>(
     simd: S,
-    p: Panels<'_, F>,
-    out: &mut OutBlock<'_, F>,
-    i: &mut usize,
-    imin: usize,
-    imax: usize,
-    jmin: usize,
-    jmax: usize,
-) {
-    let imaxblock = imin + ((imax - imin) / IB) * IB;
-    while *i < imaxblock {
-        let jmaxinner = jmax.min(*i + IB);
-        let mut j = jmin;
-        dense_tile_cols::<S, F, IB, 4>(simd, p, out, *i, &mut j, jmin, jmaxinner);
-        dense_tile_cols::<S, F, IB, 2>(simd, p, out, *i, &mut j, jmin, jmaxinner);
-        dense_tile_cols::<S, F, IB, 1>(simd, p, out, *i, &mut j, jmin, jmaxinner);
-        *i += IB;
-    }
-}
-
-/// Computes the lower-triangular part of the `out` block
-/// `[imin2, imax2) x [jmin2, jmax2)` from the packed panels, in
-/// `innerblock`-sized cache blocks, each tiled with the widest register tile
-/// that fits.
-#[inline(always)]
-fn dense_base<S: Simd, F: SimdFloat>(
-    simd: S,
-    p: Panels<'_, F>,
-    out: &mut OutBlock<'_, F>,
+    l: &[&[F]],
+    r: &[&[F]],
+    out: &mut ArrayViewMut2<'_, F>,
+    diag: usize,
     rows: Range<usize>,
     cols: Range<usize>,
-    innerblock: usize,
-) {
-    for imin in rows.clone().step_by(innerblock) {
-        let imax = (imin + innerblock).min(rows.end);
-        for jmin in cols.clone().step_by(innerblock) {
-            let jmax = (jmin + innerblock).min(cols.end);
-            let mut i = imin;
-            dense_tile_rows::<S, F, 4>(simd, p, out, &mut i, imin, imax, jmin, jmax);
-            dense_tile_rows::<S, F, 2>(simd, p, out, &mut i, imin, imax, jmin, jmax);
-            dense_tile_rows::<S, F, 1>(simd, p, out, &mut i, imin, imax, jmin, jmax);
-        }
+) -> Range<usize> {
+    let (tiled, rest) = tiles(rows, IB);
+    for i in tiled {
+        let l: [&[F]; IB] = std::array::from_fn(|ir| l[i + ir]);
+        let cols = cols.start..cols.end.min(diag + i + IB);
+        let cols = tile_cols::<S, F, IB, 4>(simd, l, r, out, i, cols);
+        let cols = tile_cols::<S, F, IB, 2>(simd, l, r, out, i, cols);
+        tile_cols::<S, F, IB, 1>(simd, l, r, out, i, cols);
     }
+    rest
 }
 
-/// The arguments of [`dense_base`], as the operation that `pulp` dispatches
-/// to the instruction set detected at run time. Everything below the
-/// dispatch is `#[inline(always)]`, so the tile is compiled once per
-/// instruction set with that set's vector width and FMA.
-struct DenseBase<'a, 'o, F> {
-    p: Panels<'a, F>,
-    out: &'a mut OutBlock<'o, F>,
-    rows: Range<usize>,
-    cols: Range<usize>,
+/// One block of the sandwich: `out[i, j] += l[i] . r[j]` for the entries of
+/// `out` at or below the diagonal, which passes through column `diag` of its
+/// row 0. `out` has a row per column of `l` and a column per column of `r`.
+/// The block is walked in `innerblock`-sized cache blocks, each covered with
+/// the largest register tiles that fit (4, 2 or 1 on a side).
+///
+/// This is the operation that `pulp` dispatches to the instruction set
+/// detected at run time. Everything below the dispatch is
+/// `#[inline(always)]`, so the tiles are compiled once per instruction set
+/// with that set's vector width and FMA.
+struct DenseBase<'a, F> {
+    l: &'a [&'a [F]],
+    r: &'a [&'a [F]],
+    out: ArrayViewMut2<'a, F>,
+    diag: usize,
     innerblock: usize,
 }
 
-impl<F: SimdFloat> WithSimd for DenseBase<'_, '_, F> {
+impl<F: SimdFloat> WithSimd for DenseBase<'_, F> {
     type Output = ();
 
     #[inline(always)]
     fn with_simd<S: Simd>(self, simd: S) {
-        dense_base(
-            simd,
-            self.p,
-            self.out,
-            self.rows,
-            self.cols,
-            self.innerblock,
-        );
+        let Self {
+            l,
+            r,
+            mut out,
+            diag,
+            innerblock,
+        } = self;
+        for rows in Blocks::new(0..l.len(), innerblock).iter() {
+            for cols in Blocks::new(0..r.len(), innerblock).iter() {
+                let out = &mut out;
+                let rows = tile_rows::<S, F, 4>(simd, l, r, out, diag, rows.clone(), cols.clone());
+                let rows = tile_rows::<S, F, 2>(simd, l, r, out, diag, rows, cols.clone());
+                tile_rows::<S, F, 1>(simd, l, r, out, diag, rows, cols);
+            }
+        }
     }
 }
 
 // ---------------------------------------------------------------------------
-// Sandwich: the block walk
+// Sandwich: the panels and the block walk
 // ---------------------------------------------------------------------------
 
-/// The block plan of the sandwich product: the column blocks `Cj` of `out`
-/// and the blocks `Rk` of the selected rows of `X`, both `kstep` long, and,
-/// for each `Cj`, the row blocks `Ci` of `out` of `thresh1d` rows from the
-/// diagonal down ([`Self::out_rows`]). The walk visits the
-/// `(Cj, Rk, Ci)` triples with `Cj` outermost.
+/// The operands of the sandwich product and its block plan: the blocks
+/// `Rk` of the selected rows of `X` and the column blocks `Cj` of `out`,
+/// both `kstep` long, and, for each `Cj`, the row blocks `Ci` of `out` of
+/// `thresh1d` rows from the diagonal down ([`Self::out_rows`]).
+///
+/// (`'x` is the lifetime of the view of `X`, `'a` that of the other arrays:
+/// views are invariant in their lifetime, so the two cannot be merged.)
 #[derive(Clone, Copy)]
-struct SandwichPlan {
-    out_cols: Blocks,
+struct Sandwich<'x, 'a, F> {
+    x: Centered<'x, F>,
+    d: &'a [F],
+    rows: Option<&'a [i32]>,
+    cols: &'a [i32],
     x_rows: Blocks,
-    out_m: usize,
+    out_cols: Blocks,
     thresh1d: usize,
-    kstep: usize,
     innerblock: usize,
-}
-
-impl SandwichPlan {
-    /// The row blocks `Ci` of `out` at or below the diagonal block of `cj`;
-    /// `kstep` is a multiple of `thresh1d`, so they are the global
-    /// `thresh1d`-blocks of the rows of `out` from `cj.start` on.
-    fn out_rows(&self, cj: &Range<usize>) -> Blocks {
-        Blocks::new(cj.start..self.out_m, self.thresh1d)
-    }
 }
 
 /// Which level of the sandwich walk the threads split.
@@ -332,169 +267,150 @@ enum Split {
     /// rest of the plan alone, with its own panels and into its own copy
     /// of `out`; the copies are summed in worker order ([`partial_sums`]).
     XRows,
-    /// "column parallel": one walk, in which the columns of each `R` panel
-    /// are packed in parallel and the `Ci` blocks of each `(Cj, Rk)` step,
-    /// which own disjoint rows of `out`, are split between the threads,
-    /// each taking an `L` panel source from a pool.
+    /// "column parallel": one walk, in which the columns of the panels are
+    /// packed in parallel and the `Ci` blocks of each `(Rk, Cj)` step,
+    /// which own disjoint rows of `out`, are split between the threads.
     OutRows,
 }
 
-/// A free list of scratch objects for a parallel loop: an iteration takes
-/// one, uses it and gives it back, so that one object per concurrently
-/// running thread is made (by `make`) per call and reused. The sandwich
-/// keeps its `L` panel sources here.
-struct PanelPool<T, M> {
-    free: Mutex<Vec<T>>,
-    make: M,
+/// Packs one run of `len` entries per item into `buf` with `pack`, in
+/// parallel if asked, and returns the runs.
+fn pack_runs<'b, F: Float, T: Sync>(
+    buf: &'b mut [F],
+    len: usize,
+    items: &[T],
+    parallel: bool,
+    pack: impl Fn(&T, &mut [F]) + Sync + Send,
+) -> Vec<&'b [F]> {
+    let buf = &mut buf[..items.len() * len];
+    for_each(
+        buf.par_chunks_mut(len).zip(items),
+        parallel,
+        |(run, item)| pack(item, run),
+    );
+    buf.chunks(len).collect()
 }
 
-impl<T, M: Fn() -> T> PanelPool<T, M> {
-    fn new(make: M) -> Self {
-        Self {
-            free: Mutex::new(Vec::new()),
-            make,
-        }
+impl<F: SimdFloat> Sandwich<'_, '_, F> {
+    /// The row blocks `Ci` of `out` at or below the diagonal block of `cj`;
+    /// `kstep` is a multiple of `thresh1d`, so they are the global
+    /// `thresh1d`-blocks of the rows of `out` from `cj.start` on.
+    fn out_rows(&self, cj: &Range<usize>) -> Blocks {
+        Blocks::new(cj.start..self.cols.len(), self.thresh1d)
     }
 
-    fn with<R>(&self, f: impl FnOnce(&mut T) -> R) -> R {
-        let popped = self.free.lock().unwrap().pop();
-        let mut item = popped.unwrap_or_else(&self.make);
-        let result = f(&mut item);
-        self.free.lock().unwrap().push(item);
-        result
+    /// Whether the columns of a row block can be read from `X` in place:
+    /// they are contiguous, complete and not centered.
+    fn reads_x_in_place(&self) -> bool {
+        self.rows.is_none() && self.x.center.is_none() && self.x.col_contiguous()
     }
-}
 
-/// The walk of the sandwich over the `Rk` blocks `x_rows` (all of them, or
-/// one worker's share): for each `Cj` and each `Rk`, pack the d-scaled `R`
-/// panel of `(Rk, Cj)`, then for each `Ci` from `Cj` down pack the `L`
-/// panel of `(Rk, Ci)` and accumulate the lower triangle of `out[Ci, Cj]`
-/// over `Rk` with [`dense_base`]. With [`Split::OutRows`] the `R` packing
-/// and the `Ci` loop run in parallel; the order in which the `Rk` blocks
-/// contribute to an entry of `out` is the same either way.
-fn walk<'x, 'a, F: SimdFloat, M>(
-    arch: Arch,
-    plan: &SandwichPlan,
-    x_rows: Blocks,
-    split: Split,
-    r: &mut PanelSource<'x, 'a, i32, F>,
-    l_pool: &PanelPool<PanelSource<'x, 'a, i32, F>, M>,
-    out: &mut [F],
-) where
-    M: Fn() -> PanelSource<'x, 'a, i32, F> + Sync,
-{
-    let SandwichPlan {
-        out_m,
-        thresh1d,
-        kstep,
-        innerblock,
-        ..
-    } = *plan;
-    let parallel = split == Split::OutRows;
-    for cj in plan.out_cols.iter() {
-        let out_rows = plan.out_rows(&cj);
+    /// The walk of the sandwich over the `Rk` blocks `x_rows` (all of them,
+    /// or one worker's share), accumulating into the lower triangle of
+    /// `out`.
+    ///
+    /// For each `Rk`, the selected columns of `X - center` over its rows are
+    /// made contiguous (`l`: packed, or borrowed from `X` where it holds
+    /// them like that already). Then, for each `Cj`, the columns of `Cj`
+    /// times `d` are packed (`r`), and every `Ci` from `Cj` down adds the
+    /// products of its columns of `l` with `r` to `out[Ci, Cj]`
+    /// ([`DenseBase`]). An entry of `out` gets its `Rk` contributions in
+    /// order, whatever the split.
+    fn walk(&self, arch: Arch, x_rows: Blocks, split: Split, mut out: ArrayViewMut2<'_, F>) {
+        let Self { x, d, cols, .. } = *self;
+        let parallel = split == Split::OutRows;
+        let in_place = self.reads_x_in_place();
+        let klen = x_rows.step().min(x_rows.len_indices());
+        let mut l_buf = vec![F::default(); if in_place { 0 } else { cols.len() * klen }];
+        let mut r_buf = vec![F::default(); self.out_cols.step().min(cols.len()) * klen];
+        let mut d_buf = vec![F::default(); if self.rows.is_some() { klen } else { 0 }];
         for rk in x_rows.iter() {
-            let r = if parallel {
-                r.fill_par(rk.clone(), cj.clone())
+            let klen = rk.len();
+            let rows = RowBlock::new(self.rows, rk.clone());
+            let l: Vec<&[F]> = if in_place {
+                let column = |&j: &i32| &x.column_slice(j as usize)[rk.clone()];
+                cols.iter().map(column).collect()
             } else {
-                r.fill(rk.clone(), cj.clone())
+                pack_runs(&mut l_buf, klen, cols, parallel, |&j, run| {
+                    x.pack_column(j as usize, rows.clone(), run)
+                })
             };
-            let row_block = |(ci, data): (Range<usize>, &mut [F])| {
-                l_pool.with(|l| {
-                    let l = l.fill(rk.clone(), ci.clone());
-                    arch.dispatch(DenseBase {
-                        p: Panels {
-                            r,
-                            l,
-                            imin2: ci.start,
-                            jmin2: cj.start,
-                            klen: rk.len(),
-                            kstep,
-                        },
-                        out: &mut OutBlock {
-                            data,
-                            out_m,
-                            row0: ci.start,
-                        },
-                        rows: ci,
-                        cols: cj.clone(),
-                        innerblock,
-                    });
+            let d: &[F] = match rows {
+                RowBlock::Range(rows) => &d[rows],
+                RowBlock::Selected(rows) => {
+                    for (dk, &i) in d_buf.iter_mut().zip(rows) {
+                        *dk = d[i as usize];
+                    }
+                    &d_buf[..klen]
+                }
+            };
+            for cj in self.out_cols.iter() {
+                let r = pack_runs(&mut r_buf, klen, &l[cj.clone()], parallel, |l, run| {
+                    for ((r, &l), &d) in run.iter_mut().zip(*l).zip(d) {
+                        *r = d * l;
+                    }
                 });
-            };
-            // The `Ci` blocks own consecutive `thresh1d`-row slices of `out`
-            // from row `cj.start` on.
-            let out = &mut out[cj.start * out_m..];
-            if parallel {
-                out_rows
-                    .par_iter()
-                    .zip(out.par_chunks_mut(thresh1d * out_m))
-                    .for_each(row_block);
-            } else {
-                out_rows
-                    .iter()
-                    .zip(out.chunks_mut(thresh1d * out_m))
-                    .for_each(row_block);
+                // The `Ci` blocks own consecutive `thresh1d`-row slices of
+                // the columns `Cj` of `out`, from row `cj.start` on.
+                let mut out = out.slice_mut(s![cj.start.., cj.clone()]);
+                let out_blocks = out.axis_chunks_iter_mut(Axis(0), self.thresh1d);
+                let ci_blocks = self.out_rows(&cj).par_iter();
+                for_each(ci_blocks.zip(out_blocks), parallel, |(ci, out)| {
+                    arch.dispatch(DenseBase {
+                        l: &l[ci.clone()],
+                        r: &r,
+                        out,
+                        diag: ci.start - cj.start,
+                        innerblock: self.innerblock,
+                    })
+                });
             }
         }
     }
 }
 
 /// `out[cols, cols] = (X - center)[rows, cols].T @ diag(d[rows]) @ (X - center)[rows, cols]`.
-/// `out` is `out_m x out_m`, row-major and zeroed; the indices have been
-/// checked against the shape of `X`.
+/// `out` is `out_m x out_m`, row-major and zeroed; `rows` is `None` for all
+/// rows, and the indices have been checked against the shape of `X`, of
+/// whose rows `d` has an entry each.
 #[allow(clippy::too_many_arguments)]
 pub fn sandwich<F: SimdFloat>(
     x: Centered<'_, F>,
     d: &[F],
-    rows: &[i32],
+    rows: Option<&[i32]>,
     cols: &[i32],
     out: &mut [F],
     thresh1d: usize,
     kratio: usize,
     innerblock: usize,
 ) {
-    let (in_n, out_m) = (rows.len(), cols.len());
+    let (in_n, out_m) = (rows.map_or(x.nrows(), |r| r.len()), cols.len());
+    if in_n == 0 || out_m == 0 {
+        return;
+    }
     let kstep = kratio * thresh1d;
-    let plan = SandwichPlan {
-        out_cols: Blocks::new(0..out_m, kstep),
+    let plan = Sandwich {
+        x,
+        d,
+        rows,
+        cols,
         x_rows: Blocks::new(0..in_n, kstep),
-        out_m,
+        out_cols: Blocks::new(0..out_m, kstep),
         thresh1d,
-        kstep,
         innerblock,
     };
-    let split = if in_n / kstep > out_m / thresh1d {
-        Split::XRows
+    let (split, n_workers) = if in_n / kstep > out_m / thresh1d {
+        let n_workers = plan.x_rows.len().min(rayon::current_num_threads());
+        (Split::XRows, n_workers.max(1))
     } else {
-        Split::OutRows
+        (Split::OutRows, 1)
     };
     let arch = Arch::new();
-    // One walk over the given Rk blocks with its own panel sources: an R
-    // panel holds the columns of one Cj block, an L panel those of one Ci
-    // block.
-    let run = move |x_rows: Blocks, out: &mut [F]| {
-        // SAFETY: `rows` and `cols` were checked against the shape of `X` at
-        // the Python boundary, and `d` has an entry per row.
-        let mut r =
-            unsafe { PanelSource::columns(x, rows, cols, Some(d), kstep, out_m.min(kstep)) };
-        // SAFETY: as for `r`.
-        let l_pool = PanelPool::new(|| unsafe {
-            PanelSource::columns(x, rows, cols, None, kstep, thresh1d)
-        });
-        walk(arch, &plan, x_rows, split, &mut r, &l_pool, out);
-    };
-    match split {
-        Split::XRows => {
-            let n_workers = plan.x_rows.len().min(rayon::current_num_threads()).max(1);
-            partial_sums(n_workers, out, |w, out| {
-                run(plan.x_rows.part(w, n_workers), out)
-            });
-        }
-        Split::OutRows => run(plan.x_rows, out),
-    }
-
-    mirror_lower_triangle(ArrayViewMut2::from_shape((out_m, out_m), out).expect("square"));
+    partial_sums(n_workers, out, |w, out| {
+        let out = ArrayViewMut2::from_shape((out_m, out_m), out).expect("out is square");
+        plan.walk(arch, plan.x_rows.part(w, n_workers), split, out)
+    });
+    mirror_lower_triangle(ArrayViewMut2::from_shape((out_m, out_m), out).expect("out is square"));
 }
 
 // ---------------------------------------------------------------------------
@@ -917,9 +833,10 @@ mod tests {
     #[test]
     fn sandwich_matches_reference() {
         let mut rng = Rng::new(11);
-        // (n, m): a tall k-parallel shape, a column-parallel one, and odd sizes
-        // that exercise the 2x2 and 1x1 remainder tiles.
-        for &(n, m) in &[(3000usize, 7usize), (600, 70), (131, 37)] {
+        // (n, m): a tall k-parallel shape, a column-parallel one, odd sizes
+        // that exercise the 2x2 and 1x1 remainder tiles, and one with several
+        // cache blocks and column blocks of `out`.
+        for &(n, m) in &[(3000usize, 7usize), (600, 70), (131, 37), (45, 531)] {
             let data = Array2::from_shape_vec((n, m), rng.values(n * m, 5.0)).unwrap();
             let d = rng.values(n, 1.5);
             let center: Vec<f64> = (0..m).map(|j| data.column(j).mean().unwrap()).collect();
@@ -929,9 +846,10 @@ mod tests {
             let sub_cols = rng.subset(m);
             for (name, arr) in layouts(&data) {
                 let x = view(name, &arr);
-                for (rows, cols) in [(&all_rows, &all_cols), (&sub_rows, &sub_cols)] {
+                for (rows, cols) in [(None, &all_cols), (Some(&sub_rows[..]), &sub_cols)] {
                     for center in [None, Some(&center[..])] {
-                        let expected = reference_sandwich(x, &d, rows, cols, center);
+                        let expected =
+                            reference_sandwich(x, &d, rows.unwrap_or(&all_rows), cols, center);
                         let op = Centered { x, center };
                         for threads in THREADS {
                             let mut first = None;

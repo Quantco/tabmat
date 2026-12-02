@@ -42,7 +42,7 @@ use std::borrow::Cow;
 use std::convert::Infallible;
 use std::ops::{Add, AddAssign, Mul, Range, Sub};
 
-use ndarray::{ArrayView2, ArrayViewMut2, Axis, Zip};
+use ndarray::{s, ArrayView2, ArrayViewMut2, Axis, Zip};
 use pulp::Simd;
 use rayon::prelude::*;
 
@@ -108,10 +108,6 @@ mod private {
 pub trait SimdFloat: Float {
     type Vec<S: Simd>: Copy + Send + Sync;
 
-    /// Number of lanes of `Vec<S>`.
-    fn lanes<S: Simd>() -> usize {
-        std::mem::size_of::<Self::Vec<S>>() / std::mem::size_of::<Self>()
-    }
     fn splat<S: Simd>(simd: S, v: Self) -> Self::Vec<S>;
     fn zero<S: Simd>(simd: S) -> Self::Vec<S> {
         Self::splat(simd, Self::default())
@@ -486,53 +482,43 @@ impl<'a, F: Float> Centered<'a, F> {
         }
     }
 
-    /// Gathers `X[rows[k], col] - center[col]` into `dst[k]`, times
-    /// `d[rows[k]]` when `SCALE`: the column packing of the sandwich panels.
-    ///
-    /// # Safety
-    /// `col < ncols()`, every row index is below `nrows()`, and `d` has one
-    /// entry per row of `X` when `SCALE`.
+    /// Packs the rows of a block of column `col` of `X - center` into `dst`:
+    /// `dst[k] = X[r(k), col] - center[col]`, where `r(k)` is `rows[k]` for
+    /// a row selection and `first_row + k` without one. This is how the
+    /// sandwich makes a column contiguous whatever the layout of `X`.
     #[inline(always)]
-    pub unsafe fn gather_column<I: Index, const SCALE: bool>(
-        &self,
-        col: usize,
-        rows: &[I],
-        d: &[F],
-        dst: &mut [F],
-    ) {
+    pub fn pack_column(&self, col: usize, rows: RowBlock<'_>, dst: &mut [F]) {
         let mu = self.center_of(col);
         let column = self.x.column(col);
-        let dst = &mut dst[..rows.len()];
-        // SAFETY (both branches): the caller's contract.
-        match column.as_slice() {
-            // a contiguous column: let the compiler see the unit stride
-            Some(column) => {
-                gather::<F, I, SCALE>(dst, rows, d, mu, |k| unsafe { *column.get_unchecked(k) })
+        match rows {
+            RowBlock::Range(rows) => Zip::from(dst)
+                .and(column.slice(s![rows]))
+                .for_each(|dst, &x| *dst = x - mu),
+            RowBlock::Selected(rows) => {
+                for (dst, &i) in dst.iter_mut().zip(rows) {
+                    *dst = column[i as usize] - mu;
+                }
             }
-            None => gather::<F, I, SCALE>(dst, rows, d, mu, |k| unsafe { *column.uget(k) }),
         }
     }
 }
 
-/// `dst[k] = get(rows[k]) - mu`, times `d[rows[k]]` when `SCALE`; `get` is
-/// the element accessor of one column of `X`.
-#[inline(always)]
-fn gather<F: Float, I: Index, const SCALE: bool>(
-    dst: &mut [F],
-    rows: &[I],
-    d: &[F],
-    mu: F,
-    get: impl Fn(usize) -> F,
-) {
-    for (dst, &k) in dst.iter_mut().zip(rows) {
-        let k = k.as_usize();
-        let v = get(k) - mu;
-        *dst = if SCALE {
-            // SAFETY: the caller's contract, `d` has an entry per row.
-            unsafe { *d.get_unchecked(k) * v }
-        } else {
-            v
-        };
+/// The rows of `X` that one block of a kernel reads: a range of rows, or
+/// the entries of a row selection.
+#[derive(Clone, Debug)]
+pub enum RowBlock<'a> {
+    Range(Range<usize>),
+    Selected(&'a [i32]),
+}
+
+impl<'a> RowBlock<'a> {
+    /// The rows at the positions `block` of the selection `rows` (`None`
+    /// selects every row, in order).
+    pub fn new(rows: Option<&'a [i32]>, block: Range<usize>) -> Self {
+        match rows {
+            None => RowBlock::Range(block),
+            Some(rows) => RowBlock::Selected(&rows[block]),
+        }
     }
 }
 
@@ -581,11 +567,11 @@ pub fn mirror_lower_triangle<F: Float>(a: ArrayViewMut2<'_, F>) {
 // The blocked kernels (the dense sandwich and the dense matrix-vector
 // products) are written as separate stages: a walk over a plan of [`Blocks`],
 // which fixes the order of the blocks and which level of the walk the threads
-// split; a packing stage, which copies the dense operand of one block into a
-// contiguous panel ([`PanelSource`]); and the arithmetic kernel, which only
-// ever sees whole panels or slices. The order in which the blocks contribute
-// to an entry of the result is fixed by the plan and the split, so the results
-// are deterministic for a given thread count.
+// split ([`for_each`]); a packing stage, which makes the dense operand of one
+// block contiguous ([`Centered::pack_column`]); and the arithmetic kernel,
+// which only ever sees slices. The order in which the blocks contribute to an
+// entry of the result is fixed by the plan and the split, so the results are
+// deterministic for a given thread count.
 
 /// The block plan of one axis: the index range `start..end` cut into
 /// consecutive blocks of `step` indices, the last one possibly shorter.
@@ -625,6 +611,11 @@ impl Blocks {
         self.step
     }
 
+    /// The number of indices in all the blocks together.
+    pub fn len_indices(&self) -> usize {
+        self.end - self.start
+    }
+
     /// Block `b` (`b < len()`).
     #[inline(always)]
     pub fn get(&self, b: usize) -> Range<usize> {
@@ -658,118 +649,20 @@ impl Blocks {
     }
 }
 
-/// The packing stage of the blocked sandwich kernels: owns a scratch buffer
-/// and fills it with one block of the dense operand
-/// `(X - center)[rows, cols]`, scaled by `d[rows]` where the kernel needs
-/// it, as a panel of `stride`-long runs that the arithmetic kernel reads
-/// with unit stride whatever the layout of `X`.
+/// Calls `f` on every item of `iter`: split between rayon's threads if
+/// `parallel`, in order on the calling thread otherwise.
 ///
-/// The walk calls [`Self::fill`] for every block it visits and uses the
-/// returned panel until the next fill (an iterator lending the panels is not
-/// expressible in stable Rust). A source belongs to one thread at a time;
-/// [`Self::fill_par`] packs one panel with all of them. (`'x` is the
-/// lifetime of the view of `X`, `'a` that of the other arrays: views are
-/// invariant in their lifetime, so the two cannot be merged.)
-pub struct PanelSource<'x, 'a, I, F> {
-    x: Centered<'x, F>,
-    rows: &'a [I],
-    cols: &'a [I],
-    layout: PanelLayout<'a, F>,
-    stride: usize,
-    buf: Vec<F>,
-}
-
-/// How a [`PanelSource`] lays out a block.
-#[derive(Clone, Copy)]
-enum PanelLayout<'a, F> {
-    /// One run per column (k-contiguous), times `d` if given: the panels of
-    /// the dense sandwich ([`Centered::gather_column`]).
-    Columns { d: Option<&'a [F]> },
-}
-
-impl<'x, 'a, I: Index, F: Float> PanelSource<'x, 'a, I, F> {
-    /// A source of column panels: [`Self::fill`] writes
-    /// `d[rows[k]] * (X[rows[k], cols[j]] - center[cols[j]])` (without the
-    /// `d` factor when it is `None`) to `panel[(j - cb.start) * stride + (k - rk.start)]`
-    /// for the blocks `rk` of at most `stride` rows and `cb` of at most
-    /// `max_cols` columns.
-    ///
-    /// # Safety
-    /// Every entry of `rows` is below `x.nrows()`, every entry of `cols`
-    /// below `x.ncols()`, and `d` has an entry per row of `X`: the fills
-    /// read without bounds checks.
-    pub unsafe fn columns(
-        x: Centered<'x, F>,
-        rows: &'a [I],
-        cols: &'a [I],
-        d: Option<&'a [F]>,
-        stride: usize,
-        max_cols: usize,
-    ) -> Self {
-        Self {
-            x,
-            rows,
-            cols,
-            layout: PanelLayout::Columns { d },
-            stride,
-            buf: vec![F::default(); max_cols * stride],
-        }
-    }
-
-    /// The number of runs of the block `rk x cb` and their length in use.
-    fn runs(&self, rk: &Range<usize>, cb: &Range<usize>) -> (usize, usize) {
-        match self.layout {
-            PanelLayout::Columns { .. } => (cb.len(), rk.len()),
-        }
-    }
-
-    /// Packs the block of the selected rows `rk` and the selected columns
-    /// `cb` (positions in `rows` and `cols`) and returns the panel.
-    #[inline(always)]
-    pub fn fill(&mut self, rk: Range<usize>, cb: Range<usize>) -> &[F] {
-        let (n_runs, run_len) = self.runs(&rk, &cb);
-        debug_assert!(n_runs * self.stride <= self.buf.len() && run_len <= self.stride);
-        let (x, rows, cols) = (self.x, &self.rows[rk], &self.cols[cb]);
-        // SAFETY (both arms): the indices and `d` satisfy the contract of the
-        // constructor.
-        match self.layout {
-            PanelLayout::Columns { d: Some(d) } => {
-                for (run, &j) in self.buf.chunks_mut(self.stride).zip(cols) {
-                    unsafe { x.gather_column::<I, true>(j.as_usize(), rows, d, run) };
-                }
-            }
-            PanelLayout::Columns { d: None } => {
-                for (run, &j) in self.buf.chunks_mut(self.stride).zip(cols) {
-                    unsafe { x.gather_column::<I, false>(j.as_usize(), rows, &[], run) };
-                }
-            }
-        }
-        &self.buf
-    }
-
-    /// [`Self::fill`] with the runs packed in parallel; the panel is the
-    /// same.
-    pub fn fill_par(&mut self, rk: Range<usize>, cb: Range<usize>) -> &[F] {
-        let (n_runs, run_len) = self.runs(&rk, &cb);
-        debug_assert!(n_runs * self.stride <= self.buf.len() && run_len <= self.stride);
-        let (x, rows, cols) = (self.x, &self.rows[rk], &self.cols[cb]);
-        let stride = self.stride;
-        let runs = self.buf.par_chunks_mut(stride);
-        // SAFETY (both arms): as in `fill`.
-        match self.layout {
-            PanelLayout::Columns { d: Some(d) } => {
-                runs.zip(cols.par_iter()).for_each(|(run, &j)| unsafe {
-                    x.gather_column::<I, true>(j.as_usize(), rows, d, run)
-                });
-            }
-            PanelLayout::Columns { d: None } => {
-                runs.zip(cols.par_iter()).for_each(|(run, &j)| unsafe {
-                    x.gather_column::<I, false>(j.as_usize(), rows, &[], run)
-                });
-            }
-        }
-        &self.buf
-    }
+/// A walk whose level of parallelism depends on the shape of the problem
+/// writes each loop once with this instead of once per case. The serial
+/// case asks rayon never to split the iterator (`with_min_len`), which
+/// leaves one job, run where it was called.
+pub fn for_each<I: IndexedParallelIterator>(
+    iter: I,
+    parallel: bool,
+    f: impl Fn(I::Item) + Sync + Send,
+) {
+    let min_len = if parallel { 1 } else { usize::MAX };
+    iter.with_min_len(min_len).for_each(f)
 }
 
 // ---------------------------------------------------------------------------
@@ -1088,48 +981,45 @@ mod tests {
     }
 
     #[test]
-    fn panel_sources_pack_column_panels() {
-        let data: Vec<f64> = (0..30).map(|v| v as f64).collect();
-        let x = ArrayView2::from_shape((6, 5), &data).unwrap();
-        let center = [1.0, 2.0, 3.0, 4.0, 5.0];
-        let d: Vec<f64> = (0..6).map(|k| 10f64.powi(k)).collect();
-        let op = Centered {
-            x,
-            center: Some(&center),
-        };
-        let (rows, cols) = ([5i32, 0, 3, 2], [4i32, 1, 2]);
-        let want = |k: usize, j: usize, scale: bool| {
-            let (r, c) = (rows[k] as usize, cols[j] as usize);
-            (x[[r, c]] - center[c]) * if scale { d[r] } else { 1.0 }
-        };
-        let (rk, cb) = (1..4, 0..2);
-        for scale in [true, false] {
-            let mut src =
-                unsafe { PanelSource::columns(op, &rows, &cols, scale.then_some(&d[..]), 4, 2) };
-            let panel = src.fill(rk.clone(), cb.clone()).to_vec();
-            for (j, k) in cb.clone().flat_map(|j| rk.clone().map(move |k| (j, k))) {
-                assert_eq!(panel[j * 4 + k - 1], want(k, j, scale));
-            }
-            assert_eq!(src.fill_par(rk.clone(), cb.clone()), &panel[..]);
+    fn pack_column_centers_a_row_block() {
+        let data: Vec<f64> = (0..12).map(|v| v as f64).collect();
+        let c_order = ArrayView2::from_shape((4, 3), &data).unwrap();
+        let f_order = c_order.t().as_standard_layout().into_owned();
+        let center = [1.0, 2.0, 3.0];
+        for x in [c_order, f_order.t()] {
+            let op = Centered {
+                x,
+                center: Some(&center),
+            };
+            let mut dst = [0.0; 2];
+            op.pack_column(1, RowBlock::new(Some(&[3, 2, 0]), 1..3), &mut dst);
+            assert_eq!(dst, [7.0 - 2.0, 1.0 - 2.0]);
+            op.pack_column(2, RowBlock::new(None, 1..3), &mut dst);
+            assert_eq!(dst, [5.0 - 3.0, 8.0 - 3.0]);
+            let plain = Centered { x, center: None };
+            plain.pack_column(2, RowBlock::new(None, 2..4), &mut dst);
+            assert_eq!(dst, [8.0, 11.0]);
+            assert_eq!(plain.center_of(2), 0.0);
+            assert_eq!(&*plain.center_vec(), &[0.0; 3]);
         }
     }
 
     #[test]
-    fn centered_gather() {
-        let data: Vec<f64> = (0..12).map(|v| v as f64).collect();
-        let x = ArrayView2::from_shape((4, 3), &data).unwrap();
-        let center = [1.0, 2.0, 3.0];
-        let d = [1.0, 10.0, 100.0, 1000.0];
-        let op = Centered {
-            x,
-            center: Some(&center),
-        };
-        let mut dst = [0.0; 2];
-        unsafe { op.gather_column::<i32, true>(1, &[3, 0], &d, &mut dst) };
-        assert_eq!(dst, [1000.0 * (10.0 - 2.0), 1.0 * (1.0 - 2.0)]);
-        let plain = Centered { x, center: None };
-        assert_eq!(plain.center_of(2), 0.0);
-        assert_eq!(&*plain.center_vec(), &[0.0; 3]);
+    fn for_each_runs_serially_in_order_or_in_parallel() {
+        for parallel in [false, true] {
+            let mut out = vec![0usize; 1000];
+            let order = std::sync::Mutex::new(Vec::new());
+            for_each(out.par_iter_mut().enumerate(), parallel, |(i, o)| {
+                *o = i + 1;
+                if !parallel {
+                    order.lock().unwrap().push(i);
+                }
+            });
+            assert!(out.iter().enumerate().all(|(i, &o)| o == i + 1));
+            if !parallel {
+                assert_eq!(*order.lock().unwrap(), (0..1000).collect::<Vec<_>>());
+            }
+        }
     }
 
     #[test]
