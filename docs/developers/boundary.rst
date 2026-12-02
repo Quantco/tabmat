@@ -1,5 +1,5 @@
-Overview: the crate and its boundary
-====================================
+The crate and its Python boundary
+=================================
 
 Where the code lives
 --------------------

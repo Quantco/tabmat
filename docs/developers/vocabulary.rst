@@ -166,13 +166,13 @@ for (:doc:`products`). The sandwich's packed panel columns are lanes too.
 .. figure:: /_static/developers/lanes.svg
    :width: 100%
    :target: ../_static/developers/lanes.svg
-   :alt: The same 6 x 4 matrix in Fortran and in C order, with each lane
+   :alt: The same 4 x 3 matrix in Fortran and in C order, with each lane
          shaded and its memory addresses.
 
-   The same 6 x 4 matrix in both layouts. Each shade is one lane; the numbers
+   The same 4 x 3 matrix in both layouts. Each shade is one lane; the numbers
    are the offsets of the entries in memory, so a lane is a run of
-   consecutive addresses. In Fortran order there are 4 lanes of 6 entries, in
-   C order 6 lanes of 4.
+   consecutive addresses. In Fortran order there are 3 lanes of 4 entries, in
+   C order 4 lanes of 3.
 
 ``Centered::col_contiguous`` decides which way a dense product looks at
 ``X``. A view strided in both directions (``x[::2, ::3]``) has no contiguous
