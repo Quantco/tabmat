@@ -1,7 +1,7 @@
 //! Kernels for `tabmat.DenseMatrix`: the sandwich product
 //! `X.T @ diag(d) @ X` ([`sandwich`]), the matrix-vector products
-//! `X[rows, cols] @ v` and `X[rows, cols].T @ v` ([`matvec`],
-//! [`transpose_matvec`]), and the weighted column sums of squares of the
+//! `X[rows, cols] @ v` and `X[rows, cols].T @ v` ([`product`], `matvec`
+//! and `transpose_matvec` in Python), and the weighted column sums of squares of the
 //! standardisation ([`weighted_square_sums`]).
 //!
 //! `X` is any `ndarray` view, read in place (C order, Fortran order or
@@ -17,8 +17,8 @@
 //!   [`tile_fits`], [`TriangleBlock`]); the walk over the blocks and how the
 //!   threads split it ([`Sandwich::walk`], [`Split`]); [`sandwich`];
 //! - the matrix-vector products: the walk over the lanes of `X` ([`Product`],
-//!   [`LaneBlock`]) and the axis it is cut along ([`BlockAxis`]); [`matvec`],
-//!   [`transpose_matvec`] and [`weighted_square_sums`].
+//!   [`LaneBlock`]) and the axis it is cut along ([`BlockAxis`]); [`Per`],
+//!   [`product`] and [`weighted_square_sums`].
 //!
 //! The measurements behind the constants and shape rules are in the
 //! developer guide (`docs/developers/heuristics.rst`).
@@ -667,10 +667,10 @@ impl BlockAxis {
     }
 }
 
-/// What a product has a number for: every row of `X`, as `matvec`, or every
-/// column, as `transpose_matvec`.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Per {
+/// What a matrix-vector product has a number for: every row of `X`
+/// (`matvec`), or every column (`transpose_matvec`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Per {
     Row,
     Column,
 }
@@ -827,41 +827,17 @@ impl<'x, 'a, F: SimdFloat> Product<'x, 'a, F> {
     }
 }
 
-/// `out[rows] += (X - center)[rows, cols] @ v[cols]`; `out` has an entry
-/// per row of `X` and `v` an entry per column. The entries of `out` for
-/// rows that are not selected are left as they are. An index outside `X` is
-/// an error.
-pub fn matvec<F: SimdFloat>(
-    x: Centered<'_, F>,
-    v: &[F],
-    rows: Selection<'_>,
-    cols: Selection<'_>,
-    out: &mut [F],
-) -> Result<(), IndexError> {
-    assert_eq!(v.len(), x.ncols(), "v has an entry per column of X");
-    assert_eq!(out.len(), x.nrows(), "out has an entry per row of X");
-    add_product(x, v, rows, cols, Per::Row, out)
-}
-
-/// `out[cols] += (X - center)[rows, cols].T @ v[rows]`; `out` has an entry
-/// per column of `X` and `v` an entry per row. The entries of `out` for
-/// columns that are not selected are left as they are. An index outside `X`
-/// is an error.
-pub fn transpose_matvec<F: SimdFloat>(
-    x: Centered<'_, F>,
-    v: &[F],
-    rows: Selection<'_>,
-    cols: Selection<'_>,
-    out: &mut [F],
-) -> Result<(), IndexError> {
-    assert_eq!(v.len(), x.nrows(), "v has an entry per row of X");
-    assert_eq!(out.len(), x.ncols(), "out has an entry per column of X");
-    add_product(x, v, rows, cols, Per::Column, out)
-}
-
-/// The body of [`matvec`] (`per` a row) and [`transpose_matvec`] (`per` a
-/// column), once the lengths are checked.
-fn add_product<F: SimdFloat>(
+/// The matrix-vector product with `X - center` that has an entry `per` row
+/// or column of `X`, added to `out`:
+///
+/// - `Per::Row`: `out[rows] += (X - center)[rows, cols] @ v[cols]`, with
+///   `out` an entry per row of `X` and `v` an entry per column;
+/// - `Per::Column`: `out[cols] += (X - center)[rows, cols].T @ v[rows]`,
+///   with `out` an entry per column of `X` and `v` an entry per row.
+///
+/// The entries of `out` that are not selected are left as they are. An
+/// index outside `X` is an error.
+pub fn product<F: SimdFloat>(
     x: Centered<'_, F>,
     v: &[F],
     rows: Selection<'_>,
@@ -869,12 +845,14 @@ fn add_product<F: SimdFloat>(
     per: Per,
     out: &mut [F],
 ) -> Result<(), IndexError> {
+    let (v_len, out_len, selection) = match per {
+        Per::Row => (x.ncols(), x.nrows(), rows),
+        Per::Column => (x.nrows(), x.ncols(), cols),
+    };
+    assert_eq!(v.len(), v_len, "v has an entry per column (row) of X");
+    assert_eq!(out.len(), out_len, "out has an entry per row (column) of X");
     rows.check(x.nrows(), "row")?;
     cols.check(x.ncols(), "column")?;
-    let selection = match per {
-        Per::Row => rows,
-        Per::Column => cols,
-    };
     let product = Product::new(x, v, rows, cols, per);
     add_at(selection, out, |out| product.run(false, out));
     Ok(())
@@ -1120,19 +1098,21 @@ mod tests {
                                     // an output over the whole axis.
                                     let (mut out_m, mut out_r) = (vec![1.0; n], vec![1.0; m]);
                                     with_threads(threads, || {
-                                        matvec(
+                                        product(
                                             op,
                                             &v_cols,
                                             Selection::ordered(rows),
                                             Selection::ordered(cols),
+                                            Per::Row,
                                             &mut out_m,
                                         )
                                         .unwrap();
-                                        transpose_matvec(
+                                        product(
                                             op,
                                             &v_rows,
                                             Selection::ordered(rows),
                                             Selection::ordered(cols),
+                                            Per::Column,
                                             &mut out_r,
                                         )
                                         .unwrap();
@@ -1372,8 +1352,9 @@ mod tests {
                             (Selection::ordered(rows), Selection::ordered(cols));
                         let (mut out_m, mut out_r) = (vec![F::of(1.0); n], vec![F::of(1.0); m]);
                         with_threads(threads, || {
-                            matvec(op, &v_cols, sel_rows, sel_cols, &mut out_m).unwrap();
-                            transpose_matvec(op, &v_rows, sel_rows, sel_cols, &mut out_r).unwrap();
+                            product(op, &v_cols, sel_rows, sel_cols, Per::Row, &mut out_m).unwrap();
+                            let (sel, v) = (sel_cols, &v_rows);
+                            product(op, v, sel_rows, sel, Per::Column, &mut out_r).unwrap();
                         });
                         let what = format!("{name} {n}x{m} subsets={}", rows.is_some());
                         let added_m = added(&widen(&out_m), rows, &exp_m);
@@ -1415,7 +1396,15 @@ mod tests {
             let mut out = vec![0f32; m];
             with_threads(threads, || {
                 let op = Centered { x, center: None };
-                transpose_matvec(op, &v, Selection::All, Selection::All, &mut out).unwrap()
+                product(
+                    op,
+                    &v,
+                    Selection::All,
+                    Selection::All,
+                    Per::Column,
+                    &mut out,
+                )
+                .unwrap()
             });
             for (j, (&o, &e)) in out.iter().zip(&exact).enumerate() {
                 let error = (o as f64 - e).abs() / e;
