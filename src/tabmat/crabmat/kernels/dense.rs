@@ -358,6 +358,16 @@ impl<F: SimdFloat> Sandwich<'_, '_, F> {
 
     /// Whether the columns of a row block can be read from `X` in place:
     /// they are contiguous, complete and not centered.
+    ///
+    /// A centered product cannot borrow its `L` columns, since they differ
+    /// from `X` by the center, so it packs them and pays a second pass over
+    /// the packed data for `R`: 20-40% on narrow Fortran-ordered matrices on
+    /// the one machine this was measured on, nothing on wide ones.
+    /// Subtracting the center inside the register tile instead would let
+    /// narrow centered products borrow too, but it costs 4-15% on wide ones
+    /// and so needs a threshold on the number of columns, which was only
+    /// measured on one Apple Silicon machine. It was left out; there may be
+    /// gains there once there are timings on x86.
     fn reads_x_in_place(&self) -> bool {
         matches!(self.rows, Selection::All) && self.x.center.is_none() && self.x.col_contiguous()
     }
