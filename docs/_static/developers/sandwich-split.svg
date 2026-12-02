@@ -298,7 +298,7 @@
 
   <!-- Sandwich::split -->
   <rect x="10" y="466" width="920" height="124" rx="6" fill="#FAFAFA" stroke="#CCCCCC" stroke-width="1"/>
-  <text x="24" y="488" class="t" font-weight="bold">Sandwich::split(threads) picks XRows when threads == 1, or when both hold:</text>
+  <text x="24" y="488" class="t" font-weight="bold">Split::new(n_rows, n_cols, threads) picks XRows when threads == 1, or when both hold:</text>
   <text x="24" y="510" class="c">copies_fit:     workers * n_cols &lt;= 2 * n_rows       // the copies are at most twice the part of X that is read</text>
   <text x="24" y="530" class="c">enough_blocks:  2 * x_blocks &gt;= min(out_blocks, threads)</text>
   <text x="24" y="550" class="s">where workers = min(x_blocks, threads), x_blocks = ceil(n_rows / X_ROW_BLOCK), out_blocks = ceil(n_cols / OUT_ROW_BLOCK)</text>

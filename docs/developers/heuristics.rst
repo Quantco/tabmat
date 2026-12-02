@@ -1,5 +1,5 @@
-Heuristics and measurements
-===========================
+Heuristics and the measurements behind them
+===========================================
 
 This page lists every tuned constant and shape rule of the Rust kernels, with
 the measurements that justify it. It is the record: the source comments
@@ -36,6 +36,13 @@ a table is copied from a raw file, its numbers are as written there; the only
 computed columns are what the current rule picks for a shape, worked out from
 the code.
 
+The simplification after review (``crabmat-dense`` up to ``37d5ad4``)
+removed these records from the source, which now keeps each rule with at
+most one number. It added two measurements, marked *(new)* below:
+``SWEEP_COLS`` (``72f2248``) and the compile-time no-center path
+(``6993dbe``). Both were paired runs on the Mac (12 threads) on AC power;
+the commit messages give the load.
+
 Timings written ``a/b`` are median/minimum. "Calls 0.3 ms apart" means the
 benchmark paused between calls, so the thread pool was idle before each call,
 as between the calls of a real fitting loop.
@@ -68,7 +75,7 @@ Summary
    * - :ref:`PARALLEL_MIN_TERMS <h-parallel-min-terms>` = 2 000 000
      - ``kernels/dense.rs``
      - sandwiches of at most this many terms run on one thread
-   * - :ref:`Sandwich::split <h-split>`
+   * - :ref:`Split::new <h-split>`
      - ``kernels/dense.rs``
      - which level of the sandwich walk the threads split
    * - :ref:`centering at pack time <h-center>` (``Sandwich::reads_x_in_place``)
@@ -89,7 +96,10 @@ Summary
    * - :ref:`the two-level sum <h-two-level>`
      - ``kernels/dense.rs`` (``Product::run``)
      - a per-block buffer when lanes are summed in blocks of lanes
-   * - :ref:`Selection::new's length rule <h-selection>`
+   * - :ref:`the compile-time no-center path <h-no-center>`
+     - ``kernels/mod.rs`` (``impl Center for ()``)
+     - no subtraction at all for uncentered row lanes
+   * - :ref:`Selection::unordered's length rule <h-selection>`
      - ``kernels/mod.rs``
      - when an index array counts as "all entries"
    * - :ref:`index validation strategy, VALIDATE_CHUNK <h-validation>` = 1024
@@ -136,7 +146,20 @@ Block sizes: ``X_ROW_BLOCK``, ``OUT_ROW_BLOCK``, ``OUT_COL_BLOCK``, ``SWEEP_COLS
                kernel (``thresh1d``, ``kratio``, ``innerblock`` and its row
                step), which the port first kept as binding parameters and
                then turned into these named constants (hand-over note).
-:Unmeasured: All four, on both machines. The cache sizes quoted are
+:Measurements (new): ``SWEEP_COLS`` against sweeping a whole column block
+                     (bit-identical results), Mac: at one thread the
+                     whole-block sweep was 1-2% faster on every wide shape
+                     (2000 x 2000, 20000 x 500, 100000 x 600, 8000 x 600,
+                     4000 x 300, 1000 x 400); at 12 threads it was 4-9%
+                     slower on 100000 x 600 (both orders), up to 8% slower on
+                     centered 20000 x 500 and 4% faster on 2000 x 2000.
+                     Tall Fortran-ordered matrices matter most, so
+                     ``SWEEP_COLS`` stays. Likely mechanism (not checked
+                     with counters): those shapes split the rows of ``X``,
+                     so every worker has its own ``R`` panel, 2 MiB in use
+                     per worker with a whole-block sweep against 512 KiB.
+:Unmeasured: ``X_ROW_BLOCK``, ``OUT_ROW_BLOCK`` and ``OUT_COL_BLOCK`` on both
+             machines, ``SWEEP_COLS`` on the Xeon. The cache sizes quoted are
              arithmetic, not measurements.
 
 .. _h-tile-fits:
@@ -1050,10 +1073,11 @@ One thread for small sandwiches: ``PARALLEL_MIN_TERMS``
 
 .. _h-split:
 
-The thread split of the sandwich: ``Sandwich::split``
-^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+The thread split of the sandwich: ``Split::new``
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-:Where: ``kernels/dense.rs``, ``Sandwich::split``.
+:Where: ``kernels/dense.rs``, ``Split::new`` (``Sandwich::split`` before
+        ``37d5ad4``).
 :Decides: ``Split::XRows`` (workers take blocks of rows of ``X``, each with a
           private ``out``) or ``Split::OutRows`` (one walk, rows of ``out``
           split between the threads); see :doc:`sandwich`.
@@ -2849,25 +2873,52 @@ The two-level sum
 :Decides: When lanes are added up in blocks of lanes (``AcrossLanes`` along
           ``Lanes``), each block is summed into a buffer of its own first,
           which is then added to the worker's result.
-:Measurements: From the source comment: adding lane after lane straight into
-               ``out`` puts a million terms into one ``float32`` accumulator
-               per entry, with a measured relative error of 2e-4 (a million
-               rows of positive data in C order; 2e-3 for four million),
-               where the two levels give 5e-7. (Accuracy, not speed: the
-               machine does not matter.)
+:Measurements: From the source comment at ``32d85d5``: adding lane after
+               lane straight into ``out`` puts a million terms into one
+               ``float32`` accumulator per entry, with a measured relative
+               error of 2e-4 (a million rows of positive data in C order;
+               2e-3 for four million), where the two levels give 5e-7.
+               Since ``c1d5cf7`` the comment gives the numbers of its test
+               (``float32_sum_across_many_lanes_is_accurate``, a million
+               rows of three columns): 1.5e-4 straight into ``out``, below
+               1e-6 in two levels; the test asserts below 1e-5. (Accuracy,
+               not speed: the machine does not matter.)
 :Unmeasured: Speed cost of the buffer (it was introduced for accuracy only);
              the one-thread case that sums all lanes per entry block directly
              (:ref:`h-block-axis`).
+
+.. _h-no-center:
+
+The compile-time no-center path: ``impl Center for ()``
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+:Where: ``kernels/mod.rs``, ``impl Center<F> for ()``; ``kernels/dense.rs``,
+        ``LaneCenters::Uncentered``.
+:Decides: Whether an uncentered product of row lanes subtracts nothing at
+          compile time or a zero at run time.
+:Measurements (new): Mac, against a scalar zero center (bit-identical
+                     results): at one thread, a C-ordered
+                     ``transpose_matvec`` with a column subset was 13%
+                     slower with the zero on 1000000 x 10 and 7-9% on
+                     100000 x 100, ``matvec`` with a column subset 4-6%;
+                     sandwiches that pack uncentered columns were level
+                     (0.98-1.01). At 12 threads all within noise. The cost
+                     is a subtraction per entry in the scalar indexed
+                     kernels that a subset uses.
+:Unmeasured: Column lanes without a center still subtract a zero
+             (``LaneCenters::PerLane(None)``); the effect there is not
+             measured.
 
 Shared helpers
 --------------
 
 .. _h-selection:
 
-``Selection::new``'s length rule
-^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+``Selection::unordered``'s length rule
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-:Where: ``kernels/mod.rs``, ``Selection::new``.
+:Where: ``kernels/mod.rs``, ``Selection::unordered`` (``Selection::new``
+        before ``bb90984``).
 :Decides: Whether an index array over a summed axis is treated as "all
           entries".
 :Rule: ``None`` is all entries, and so is an index array as long as the
@@ -3077,5 +3128,11 @@ From the hand-over notes, still open on this branch:
 * Centering inside the register tile needs timings on x86 before a column
   threshold can be chosen.
 * Parallel packing in the ``OutRows`` split was not examined.
+* Uncentered column lanes subtract a run-time zero
+  (``LaneCenters::PerLane(None)``), the cost that ``impl Center for ()``
+  avoids for row lanes; not measured for columns.
+* The module doc of ``kernels/mod.rs`` still describes index validation in
+  L1-sized sub-chunks of ``VALIDATE_CHUNK``, which no kernel on this branch
+  does.
 * The AVX-512 and AVX2 paths have been timed on the one Xeon only; the Mac
   cannot run them, and CI runners only sometimes have AVX-512.
