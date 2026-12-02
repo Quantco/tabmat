@@ -311,6 +311,10 @@ pub fn axpy_lanes<S: Simd, F: SimdFloat, C: Center<F, N>, const N: usize, const 
     let (xv, xt) = (xv.map(|v| &v[..yv.len()]), xt.map(|t| &t[..yt.len()]));
     let av = a.map(|a| F::splat(simd, a));
     for (k, y) in yv.iter_mut().enumerate() {
+        // Accumulated in a local and stored once: updating `*y` per lane
+        // compiled to a store per lane and a reload of the center per lane,
+        // since the loop keeps a (never taken) bounds check branch, across
+        // which every store has to be visible.
         let mut yk = *y;
         for t in 0..N {
             let centered = F::vsub(simd, xv[t][k], c.vector(simd, t, k));
@@ -361,6 +365,8 @@ pub fn dot_lanes<S: Simd, F: SimdFloat, C: Center<F, N>, const N: usize, const S
             centered
         }
     };
+    // One lane alone is bound by the latency of the multiply-add, hence the
+    // two accumulators; with four lanes that is eight independent chains.
     let mut acc = [[F::zero(simd); 2]; N];
     let mut k = 0;
     while k + 1 < wv.len() {
