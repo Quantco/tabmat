@@ -501,16 +501,22 @@ pub fn sandwich<F: SimdFloat>(
     } else {
         1
     };
-    let (split, n_workers) = match plan.split(threads) {
-        Split::XRows => (Split::XRows, plan.x_row_blocks.len().min(threads)),
-        Split::OutRows => (Split::OutRows, 1),
+    // With `XRows` the workers split the rows of `X`, each sums their terms
+    // into a partial result, and the partials are added up. With `OutRows`
+    // there is one worker over all the rows, and `walk` splits the rows of
+    // the result between the threads instead.
+    let split = plan.split(threads);
+    let n_workers = match split {
+        Split::XRows => plan.x_row_blocks.len().min(threads),
+        Split::OutRows => 1,
     };
     let arch = Arch::new();
     let entries = out.as_slice_mut().expect("a new array is contiguous");
-    partial_sums(n_workers, entries, |w, entries| {
+    partial_sums(n_workers, entries, |w, partial| {
         let x_row_blocks = plan.x_row_blocks.part(w, n_workers);
-        let out = ArrayViewMut2::from_shape((n_cols, n_cols), entries).expect("out is square");
-        plan.walk(arch, x_row_blocks, split, out)
+        let partial =
+            ArrayViewMut2::from_shape((n_cols, n_cols), partial).expect("a partial is square");
+        plan.walk(arch, x_row_blocks, split, partial)
     });
     mirror_lower_triangle(out.view_mut());
     Ok(out)
