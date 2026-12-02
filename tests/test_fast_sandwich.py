@@ -219,6 +219,49 @@ def test_dense_matvec_center(shape, order, dtype, restrict, transpose):
     _assert_close_to(out, Xc.T @ v64[r] if transpose else Xc @ v64[c], dtype)
 
 
+@pytest.mark.parametrize("transpose", [False, True], ids=["matvec", "rmatvec"])
+@pytest.mark.parametrize("restrict", [False, True])
+@pytest.mark.parametrize("centered", [False, True])
+@pytest.mark.parametrize("with_out", [False, True])
+def test_dense_product_promotes_like_numpy(transpose, restrict, centered, with_out):
+    # A float32 matrix times a float64 vector is a float64 product, whether or
+    # not the product is restricted or centered: the kernels, which compute in
+    # the dtype of the matrix, are not used for it.
+    rng = np.random.default_rng(3)
+    n, m = 60, 7
+    X = rng.standard_normal((n, m)).astype(np.float32)
+    mat = DenseMatrix(X)
+    v = rng.standard_normal(n if transpose else m)
+    center = X.mean(axis=0, dtype=np.float64) if centered else None
+    rows = np.arange(0, n, 2) if restrict and transpose else None
+    cols = np.array([5, 0, 3]) if restrict else None
+    out = np.zeros(m if transpose else n) if with_out else None
+
+    if transpose:
+        res = mat._centered_transpose_matvec(v, center, rows, cols, out)
+    else:
+        res = mat._centered_matvec(v, center, cols, out)
+
+    r = np.arange(n) if rows is None else rows
+    c = np.arange(m) if cols is None else cols
+    Xc = X.astype(np.float64)[np.ix_(r, c)] - (0 if center is None else center[c])
+    expected = Xc.T @ v[r] if transpose else Xc @ v[c]
+    if with_out and transpose:
+        res = res[c]
+    assert res.dtype == np.float64
+    np.testing.assert_allclose(res, expected, rtol=1e-10, atol=1e-12)
+
+
+def test_dense_kernels_reject_a_vector_of_another_dtype():
+    X = np.ones((4, 3), dtype=np.float32)
+    with pytest.raises(TypeError, match="dtype of the matrix"):
+        dense.matvec(X, np.ones(3), np.zeros(4, dtype=np.float32))
+    with pytest.raises(TypeError, match="dtype of the matrix"):
+        dense.transpose_matvec(X, np.ones(4), np.zeros(3, dtype=np.float32))
+    with pytest.raises(TypeError, match="dtype of the matrix"):
+        dense_sandwich(X, np.ones(4))
+
+
 def test_centered_kernels_zero_center_match_uncentered():
     rng, B, d, _, rows = _centered_kernel_data("F", np.float64)
     zeros = np.zeros(B.shape[1])

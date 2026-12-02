@@ -4,6 +4,10 @@
 //! Every function dispatches on the dtype of `x` and hands typed arrays to a
 //! generic implementation. The vectors must have exactly the length of the
 //! axis of `x` they belong to; the Python layer passes them like that. The
+//! vector a product is taken with (`d`, `v`) must also have the dtype of `x`:
+//! converting it would silently compute in the precision of `x`, so that is
+//! left to the caller. The per-column parameters and the weights are
+//! converted if need be. The
 //! matrix-vector products add to an output array that the caller supplies,
 //! like the categorical ones; the sandwich and the sums of squares return a
 //! new array.
@@ -13,7 +17,9 @@ use numpy::{IntoPyArray, PyReadonlyArray2, PyUntypedArrayMethods};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
-use crate::boundary::{for_float, ro_slice, rw_array, vector, with_rw_slice, Arg, PyFloat};
+use crate::boundary::{
+    exact_vector, for_float, ro_slice, rw_array, vector, with_rw_slice, Arg, PyFloat,
+};
 use crate::kernels::dense as kernels;
 use crate::kernels::{Centered, Selection, SimdFloat};
 
@@ -47,7 +53,7 @@ fn sandwich_of<'py, F: PyFloat + SimdFloat>(
     center: Option<&Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let (n, m) = (x.shape()[0], x.shape()[1]);
-    let d = vector::<F>(d, n, "d")?;
+    let d = exact_vector::<F>(d, n, "d")?;
     let center = center.map(|c| vector::<F>(c, m, "center")).transpose()?;
     let (d, center) = (ro_slice(&d), center.as_ref().map(|c| ro_slice(c)));
     let rows = rows.as_ref().map(|r| ro_slice(r));
@@ -116,7 +122,7 @@ fn product<'py, F: PyFloat + SimdFloat, const TRANSPOSE: bool>(
 ) -> PyResult<()> {
     let (n, m) = (x.shape()[0], x.shape()[1]);
     let (v_len, out_len) = if TRANSPOSE { (n, m) } else { (m, n) };
-    let v = vector::<F>(v, v_len, "v")?;
+    let v = exact_vector::<F>(v, v_len, "v")?;
     let center = center.map(|c| vector::<F>(c, m, "center")).transpose()?;
     let (v, center) = (ro_slice(&v), center.as_ref().map(|c| ro_slice(c)));
     let rows = rows.as_ref().map(|r| ro_slice(r));
