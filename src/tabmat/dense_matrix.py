@@ -292,8 +292,11 @@ class DenseMatrix(MatrixBase):
             else:
                 res -= center[all_cols] @ vec[all_cols]
         elif same_dtype and (one_vector or center is not None):
-            # The kernels vectorize along rows or columns that are not restricted.
-            kernel_rows = None if unrestricted_rows else rows
+            # The kernels vectorize along rows or columns that are not
+            # restricted. They take an array of every row as all rows, so
+            # only the identity of the columns, whose order is the output
+            # order of transpose_matvec, needs to be passed as None.
+            kernel_rows = rows
             kernel_cols = None if unrestricted_cols else cols
             if kernel_rows is not None:
                 kernel_rows = set_up_rows_or_cols(kernel_rows, self.shape[0])
