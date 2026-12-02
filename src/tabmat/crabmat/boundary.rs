@@ -131,24 +131,21 @@ pub fn with_rw_slice<T: Element + Copy, R>(
     r
 }
 
-/// Extracts the optional `center` argument of a kernel as a vector with
-/// one entry per column of the dense operand (`None` stays `None`).
-pub fn extract_center<'py, F: PyFloat>(
-    center: Option<&Bound<'py, PyAny>>,
-    n_cols: usize,
+/// Extracts the argument `what` as a vector of `len` entries of the element
+/// type `F` of the call.
+pub fn vector<'py, F: PyFloat>(
+    arg: &Bound<'py, PyAny>,
+    len: usize,
     what: &str,
-) -> PyResult<Option<Arg<'py, F>>> {
-    let Some(center) = center.filter(|c| !c.is_none()) else {
-        return Ok(None);
-    };
-    let center = center.extract::<Arg<'py, F>>()?;
-    if center.len() != n_cols {
+) -> PyResult<Arg<'py, F>> {
+    let vector = arg.extract::<Arg<'py, F>>()?;
+    if vector.len() != len {
         return Err(PyValueError::new_err(format!(
-            "{what} must have length {n_cols}, got {}.",
-            center.len()
+            "{what} must have length {len}, got {}.",
+            vector.len()
         )));
     }
-    Ok(Some(center))
+    Ok(vector)
 }
 
 impl From<IndexError> for PyErr {
