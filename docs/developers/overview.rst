@@ -159,18 +159,29 @@ The sandwich: panels and register tiles
 ---------------------------------------
 
 Entry ``(i, j)`` of the sandwich ``X.T @ diag(d) @ X`` is the dot product of
-column ``i`` with column ``j`` times ``d``. For ``m`` columns that is
-``m (m + 1) / 2`` dot products of long columns (the result is symmetric, so
-only the lower triangle is computed and then mirrored). The work grows with
-``m**2``, the data only with ``m``, so the goal is to load every piece of
-``X`` into the processor as few times as possible.
+column ``i`` with column ``j`` times ``d``: a reduction *along* lanes, as in
+``transpose_matvec`` on Fortran order, except that a column is no longer
+dotted with one shared vector but with every other column. For ``m`` columns
+that is ``m (m + 1) / 2`` dot products (the result is symmetric, so only the
+lower triangle is computed and then mirrored).
 
-The kernel works on a block of 512 rows at a time. For that block it copies
-every selected column, centered, into a contiguous **panel** ``L``, and the
-same columns times ``d`` into a second panel ``R``. (When ``X`` is in Fortran
-order, with all rows and no center, ``L`` is simply a view of ``X``.) Every
-block of the result is then a set of dot products between columns of ``L``
-and columns of ``R``.
+This changes what limits the speed. A matrix-vector product uses each entry
+of ``X`` once, so it can go no faster than memory delivers ``X``, and four
+lanes at a time are enough. The sandwich uses each entry of ``X`` once per
+column of the result, so the limit becomes how often the same data is loaded
+into the processor's registers again. The sandwich therefore first makes the
+columns into lanes it can reuse cheaply, and then reuses each loaded piece of
+a lane for several dot products at once.
+
+**Panels: the columns as lanes.** The kernel works on a block of 512 rows at
+a time. For that block it copies every selected column, centered, into a
+contiguous slice: the **panel** ``L``. A panel column is a lane, whatever the
+layout of ``X``: in C order the copy gathers each column out of the rows. The
+center is subtracted here, once, so nothing later has to. The same columns
+times ``d`` form a second panel ``R``. (When ``X`` is in Fortran order, with
+all rows and no center, ``X``'s columns already are such lanes and ``L`` is
+simply a view of them.) Every block of the result is then a table of dot
+products between the lanes of ``L`` and the lanes of ``R``.
 
 .. figure:: /_static/developers/sandwich-walk.svg
    :width: 100%
@@ -182,13 +193,25 @@ and columns of ``R``.
    each column block of the result pack ``R`` and visit the row blocks from the
    diagonal down. The numbers give the order of the visits.
 
-The innermost unit is a **register tile**: a small rectangle of the result,
-for example 4 rows by 6 columns, whose 24 running sums all live in vector
-registers. Each step loads one vector of each of the 4 ``L`` columns and 6
-``R`` columns, 10 loads, and does 24 multiply-adds with them. Loads per
-multiply-add drop as the tile grows, until it no longer fits in the
-registers; the largest tile that fits depends on the instruction set (32
-vector registers on ARM NEON and AVX-512, 16 on AVX2).
+**Register tiles: lanes against lanes.** The lane kernel of the products,
+``dot_lanes``, takes four lanes against one shared vector: per step it loads
+one vector of each lane and one of ``v``, 5 loads for 4 multiply-adds. The
+sandwich's **register tile** takes several lanes of ``L`` against several
+lanes of ``R``, for example 4 against 6. Each ``R`` lane plays the role of
+``v`` for the 4 ``L`` lanes, and each ``L`` lane plays it for the 6 ``R``
+lanes. Per step the tile loads one vector of each of the 10 lanes and does 24
+multiply-adds, one for each pair; the 24 running sums, a 4 x 6 rectangle of
+the result, all live in vector registers. Loads per multiply-add drop as the
+tile grows, until it no longer fits in the registers; the largest tile that
+fits depends on the instruction set (32 vector registers on ARM NEON and
+AVX-512, 16 on AVX2).
+
+In the 4 x 3 example, ``L`` is three lanes of 4 entries and ``R`` the same
+three lanes times ``d``; the result has 6 entries in its lower triangle. The
+kernel's tiles are 4, 2 or 1 rows high, so it covers them with a 2 x 2 tile
+(rows 0-1, columns 0-1, one of whose entries lies above the diagonal and is
+later overwritten by the mirror), a 1 x 2 tile and a 1 x 1 tile for row 2.
+Each walks down its lanes once.
 
 .. figure:: /_static/developers/register-tile.svg
    :width: 100%
