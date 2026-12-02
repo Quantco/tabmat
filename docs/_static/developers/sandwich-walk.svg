@@ -1,0 +1,318 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="940" height="600" viewBox="0 0 940 600" role="img" aria-label="The walk of the dense sandwich: blocks of rows of X, the L and R panels, the blocks of out">
+  <title>The walk of the dense sandwich: blocks of rows of X, the L and R panels, the blocks of out</title>
+  <style>
+    text { white-space: pre; font-family: 'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif; fill: #222222; }
+    .h { font-size: 15px; font-weight: bold; }
+    .t { font-size: 13px; }
+    .s { font-size: 11px; fill: #555555; }
+    .c { font-family: 'DejaVu Sans Mono', Menlo, Consolas, monospace; font-size: 12px; }
+    .cs { font-family: 'DejaVu Sans Mono', Menlo, Consolas, monospace; font-size: 10.5px; fill: #333333; }
+    .n { font-size: 10px; fill: #444444; }
+  </style>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#555555"/>
+    </marker>
+    <pattern id="hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+      <line x1="0" y1="0" x2="0" y2="6" stroke="#C0392B" stroke-width="1.2"/>
+    </pattern>
+  </defs>
+  <rect x="0" y="0" width="940" height="600" fill="#FFFFFF"/>
+  <text x="20" y="24" class="s">Toy sizes: X_ROW_BLOCK drawn as 4 rows, OUT_COL_BLOCK as 4 columns, OUT_ROW_BLOCK as 2 rows (really 512, 512, 32)</text>
+
+  <!-- X with its blocks of rows -->
+  <text x="130" y="60" class="t" text-anchor="middle">X[rows, cols] - center</text>
+  <rect x="70" y="70" width="15" height="15" fill="#FFFFFF" stroke="#A8B8CC" stroke-width="0.5"/>
+  <rect x="85" y="70" width="15" height="15" fill="#FFFFFF" stroke="#A8B8CC" stroke-width="0.5"/>
+  <rect x="100" y="70" width="15" height="15" fill="#FFFFFF" stroke="#A8B8CC" stroke-width="0.5"/>
+  <rect x="115" y="70" width="15" height="15" fill="#FFFFFF" stroke="#A8B8CC" stroke-width="0.5"/>
+  <rect x="130" y="70" width="15" height="15" fill="#FFFFFF" stroke="#A8B8CC" stroke-width="0.5"/>
+  <rect x="145" y="70" width="15" height="15" fill="#FFFFFF" stroke="#A8B8CC" stroke-width="0.5"/>
+  <rect x="160" y="70" width="15" height="15" fill="#FFFFFF" stroke="#A8B8CC" stroke-width="0.5"/>
+  <rect x="175" y="70" width="15" height="15" fill="#FFFFFF" stroke="#A8B8CC" stroke-width="0.5"/>
+  <rect x="70" y="85" width="15" height="15" fill="#FFFFFF" stroke="#A8B8CC" stroke-width="0.5"/>
+  <rect x="85" y="85" width="15" height="15" fill="#FFFFFF" stroke="#A8B8CC" stroke-width="0.5"/>
+  <rect x="100" y="85" width="15" height="15" fill="#FFFFFF" stroke="#A8B8CC" stroke-width="0.5"/>
+  <rect x="115" y="85" width="15" height="15" fill="#FFFFFF" stroke="#A8B8CC" stroke-width="0.5"/>
+  <rect x="130" y="85" width="15" height="15" fill="#FFFFFF" stroke="#A8B8CC" stroke-width="0.5"/>
+  <rect x="145" y="85" width="15" height="15" fill="#FFFFFF" stroke="#A8B8CC" stroke-width="0.5"/>
+  <rect x="160" y="85" width="15" height="15" fill="#FFFFFF" stroke="#A8B8CC" stroke-width="0.5"/>
+  <rect x="175" y="85" width="15" height="15" fill="#FFFFFF" stroke="#A8B8CC" stroke-width="0.5"/>
+  <rect x="70" y="100" width="15" height="15" fill="#FFFFFF" stroke="#A8B8CC" stroke-width="0.5"/>
+  <rect x="85" y="100" width="15" height="15" fill="#FFFFFF" stroke="#A8B8CC" stroke-width="0.5"/>
+  <rect x="100" y="100" width="15" height="15" fill="#FFFFFF" stroke="#A8B8CC" stroke-width="0.5"/>
+  <rect x="115" y="100" width="15" height="15" fill="#FFFFFF" stroke="#A8B8CC" stroke-width="0.5"/>
+  <rect x="130" y="100" width="15" height="15" fill="#FFFFFF" stroke="#A8B8CC" stroke-width="0.5"/>
+  <rect x="145" y="100" width="15" height="15" fill="#FFFFFF" stroke="#A8B8CC" stroke-width="0.5"/>
+  <rect x="160" y="100" width="15" height="15" fill="#FFFFFF" stroke="#A8B8CC" stroke-width="0.5"/>
+  <rect x="175" y="100" width="15" height="15" fill="#FFFFFF" stroke="#A8B8CC" stroke-width="0.5"/>
+  <rect x="70" y="115" width="15" height="15" fill="#FFFFFF" stroke="#A8B8CC" stroke-width="0.5"/>
+  <rect x="85" y="115" width="15" height="15" fill="#FFFFFF" stroke="#A8B8CC" stroke-width="0.5"/>
+  <rect x="100" y="115" width="15" height="15" fill="#FFFFFF" stroke="#A8B8CC" stroke-width="0.5"/>
+  <rect x="115" y="115" width="15" height="15" fill="#FFFFFF" stroke="#A8B8CC" stroke-width="0.5"/>
+  <rect x="130" y="115" width="15" height="15" fill="#FFFFFF" stroke="#A8B8CC" stroke-width="0.5"/>
+  <rect x="145" y="115" width="15" height="15" fill="#FFFFFF" stroke="#A8B8CC" stroke-width="0.5"/>
+  <rect x="160" y="115" width="15" height="15" fill="#FFFFFF" stroke="#A8B8CC" stroke-width="0.5"/>
+  <rect x="175" y="115" width="15" height="15" fill="#FFFFFF" stroke="#A8B8CC" stroke-width="0.5"/>
+  <rect x="70" y="130" width="15" height="15" fill="#D6E2F0" stroke="#A8B8CC" stroke-width="0.5"/>
+  <rect x="85" y="130" width="15" height="15" fill="#D6E2F0" stroke="#A8B8CC" stroke-width="0.5"/>
+  <rect x="100" y="130" width="15" height="15" fill="#D6E2F0" stroke="#A8B8CC" stroke-width="0.5"/>
+  <rect x="115" y="130" width="15" height="15" fill="#D6E2F0" stroke="#A8B8CC" stroke-width="0.5"/>
+  <rect x="130" y="130" width="15" height="15" fill="#D6E2F0" stroke="#A8B8CC" stroke-width="0.5"/>
+  <rect x="145" y="130" width="15" height="15" fill="#D6E2F0" stroke="#A8B8CC" stroke-width="0.5"/>
+  <rect x="160" y="130" width="15" height="15" fill="#D6E2F0" stroke="#A8B8CC" stroke-width="0.5"/>
+  <rect x="175" y="130" width="15" height="15" fill="#D6E2F0" stroke="#A8B8CC" stroke-width="0.5"/>
+  <rect x="70" y="145" width="15" height="15" fill="#D6E2F0" stroke="#A8B8CC" stroke-width="0.5"/>
+  <rect x="85" y="145" width="15" height="15" fill="#D6E2F0" stroke="#A8B8CC" stroke-width="0.5"/>
+  <rect x="100" y="145" width="15" height="15" fill="#D6E2F0" stroke="#A8B8CC" stroke-width="0.5"/>
+  <rect x="115" y="145" width="15" height="15" fill="#D6E2F0" stroke="#A8B8CC" stroke-width="0.5"/>
+  <rect x="130" y="145" width="15" height="15" fill="#D6E2F0" stroke="#A8B8CC" stroke-width="0.5"/>
+  <rect x="145" y="145" width="15" height="15" fill="#D6E2F0" stroke="#A8B8CC" stroke-width="0.5"/>
+  <rect x="160" y="145" width="15" height="15" fill="#D6E2F0" stroke="#A8B8CC" stroke-width="0.5"/>
+  <rect x="175" y="145" width="15" height="15" fill="#D6E2F0" stroke="#A8B8CC" stroke-width="0.5"/>
+  <rect x="70" y="160" width="15" height="15" fill="#D6E2F0" stroke="#A8B8CC" stroke-width="0.5"/>
+  <rect x="85" y="160" width="15" height="15" fill="#D6E2F0" stroke="#A8B8CC" stroke-width="0.5"/>
+  <rect x="100" y="160" width="15" height="15" fill="#D6E2F0" stroke="#A8B8CC" stroke-width="0.5"/>
+  <rect x="115" y="160" width="15" height="15" fill="#D6E2F0" stroke="#A8B8CC" stroke-width="0.5"/>
+  <rect x="130" y="160" width="15" height="15" fill="#D6E2F0" stroke="#A8B8CC" stroke-width="0.5"/>
+  <rect x="145" y="160" width="15" height="15" fill="#D6E2F0" stroke="#A8B8CC" stroke-width="0.5"/>
+  <rect x="160" y="160" width="15" height="15" fill="#D6E2F0" stroke="#A8B8CC" stroke-width="0.5"/>
+  <rect x="175" y="160" width="15" height="15" fill="#D6E2F0" stroke="#A8B8CC" stroke-width="0.5"/>
+  <rect x="70" y="175" width="15" height="15" fill="#D6E2F0" stroke="#A8B8CC" stroke-width="0.5"/>
+  <rect x="85" y="175" width="15" height="15" fill="#D6E2F0" stroke="#A8B8CC" stroke-width="0.5"/>
+  <rect x="100" y="175" width="15" height="15" fill="#D6E2F0" stroke="#A8B8CC" stroke-width="0.5"/>
+  <rect x="115" y="175" width="15" height="15" fill="#D6E2F0" stroke="#A8B8CC" stroke-width="0.5"/>
+  <rect x="130" y="175" width="15" height="15" fill="#D6E2F0" stroke="#A8B8CC" stroke-width="0.5"/>
+  <rect x="145" y="175" width="15" height="15" fill="#D6E2F0" stroke="#A8B8CC" stroke-width="0.5"/>
+  <rect x="160" y="175" width="15" height="15" fill="#D6E2F0" stroke="#A8B8CC" stroke-width="0.5"/>
+  <rect x="175" y="175" width="15" height="15" fill="#D6E2F0" stroke="#A8B8CC" stroke-width="0.5"/>
+  <rect x="70" y="190" width="15" height="15" fill="#FFFFFF" stroke="#A8B8CC" stroke-width="0.5"/>
+  <rect x="85" y="190" width="15" height="15" fill="#FFFFFF" stroke="#A8B8CC" stroke-width="0.5"/>
+  <rect x="100" y="190" width="15" height="15" fill="#FFFFFF" stroke="#A8B8CC" stroke-width="0.5"/>
+  <rect x="115" y="190" width="15" height="15" fill="#FFFFFF" stroke="#A8B8CC" stroke-width="0.5"/>
+  <rect x="130" y="190" width="15" height="15" fill="#FFFFFF" stroke="#A8B8CC" stroke-width="0.5"/>
+  <rect x="145" y="190" width="15" height="15" fill="#FFFFFF" stroke="#A8B8CC" stroke-width="0.5"/>
+  <rect x="160" y="190" width="15" height="15" fill="#FFFFFF" stroke="#A8B8CC" stroke-width="0.5"/>
+  <rect x="175" y="190" width="15" height="15" fill="#FFFFFF" stroke="#A8B8CC" stroke-width="0.5"/>
+  <rect x="70" y="205" width="15" height="15" fill="#FFFFFF" stroke="#A8B8CC" stroke-width="0.5"/>
+  <rect x="85" y="205" width="15" height="15" fill="#FFFFFF" stroke="#A8B8CC" stroke-width="0.5"/>
+  <rect x="100" y="205" width="15" height="15" fill="#FFFFFF" stroke="#A8B8CC" stroke-width="0.5"/>
+  <rect x="115" y="205" width="15" height="15" fill="#FFFFFF" stroke="#A8B8CC" stroke-width="0.5"/>
+  <rect x="130" y="205" width="15" height="15" fill="#FFFFFF" stroke="#A8B8CC" stroke-width="0.5"/>
+  <rect x="145" y="205" width="15" height="15" fill="#FFFFFF" stroke="#A8B8CC" stroke-width="0.5"/>
+  <rect x="160" y="205" width="15" height="15" fill="#FFFFFF" stroke="#A8B8CC" stroke-width="0.5"/>
+  <rect x="175" y="205" width="15" height="15" fill="#FFFFFF" stroke="#A8B8CC" stroke-width="0.5"/>
+  <rect x="70" y="220" width="15" height="15" fill="#FFFFFF" stroke="#A8B8CC" stroke-width="0.5"/>
+  <rect x="85" y="220" width="15" height="15" fill="#FFFFFF" stroke="#A8B8CC" stroke-width="0.5"/>
+  <rect x="100" y="220" width="15" height="15" fill="#FFFFFF" stroke="#A8B8CC" stroke-width="0.5"/>
+  <rect x="115" y="220" width="15" height="15" fill="#FFFFFF" stroke="#A8B8CC" stroke-width="0.5"/>
+  <rect x="130" y="220" width="15" height="15" fill="#FFFFFF" stroke="#A8B8CC" stroke-width="0.5"/>
+  <rect x="145" y="220" width="15" height="15" fill="#FFFFFF" stroke="#A8B8CC" stroke-width="0.5"/>
+  <rect x="160" y="220" width="15" height="15" fill="#FFFFFF" stroke="#A8B8CC" stroke-width="0.5"/>
+  <rect x="175" y="220" width="15" height="15" fill="#FFFFFF" stroke="#A8B8CC" stroke-width="0.5"/>
+  <rect x="70" y="235" width="15" height="15" fill="#FFFFFF" stroke="#A8B8CC" stroke-width="0.5"/>
+  <rect x="85" y="235" width="15" height="15" fill="#FFFFFF" stroke="#A8B8CC" stroke-width="0.5"/>
+  <rect x="100" y="235" width="15" height="15" fill="#FFFFFF" stroke="#A8B8CC" stroke-width="0.5"/>
+  <rect x="115" y="235" width="15" height="15" fill="#FFFFFF" stroke="#A8B8CC" stroke-width="0.5"/>
+  <rect x="130" y="235" width="15" height="15" fill="#FFFFFF" stroke="#A8B8CC" stroke-width="0.5"/>
+  <rect x="145" y="235" width="15" height="15" fill="#FFFFFF" stroke="#A8B8CC" stroke-width="0.5"/>
+  <rect x="160" y="235" width="15" height="15" fill="#FFFFFF" stroke="#A8B8CC" stroke-width="0.5"/>
+  <rect x="175" y="235" width="15" height="15" fill="#FFFFFF" stroke="#A8B8CC" stroke-width="0.5"/>
+  <rect x="70" y="70" width="120" height="60" fill="none" stroke="#4E79A7" stroke-width="0.8"/>
+  <text x="64" y="104" class="n" text-anchor="end">x_rows 0</text>
+  <rect x="70" y="130" width="120" height="60" fill="none" stroke="#4E79A7" stroke-width="1.8"/>
+  <text x="64" y="164" class="n" text-anchor="end">x_rows 1</text>
+  <rect x="70" y="190" width="120" height="60" fill="none" stroke="#4E79A7" stroke-width="0.8"/>
+  <text x="64" y="224" class="n" text-anchor="end">x_rows 2</text>
+  <text x="130" y="266" class="s" text-anchor="middle">blocks visited top to bottom</text>
+  <line x1="224" y1="74" x2="224" y2="246" stroke="#4E79A7" stroke-width="1.4" marker-end="url(#arrow)"/>
+  <rect x="198" y="70" width="15" height="15" fill="#FFFFFF" stroke="#2A9D8F" stroke-width="0.6"/>
+  <rect x="198" y="85" width="15" height="15" fill="#FFFFFF" stroke="#2A9D8F" stroke-width="0.6"/>
+  <rect x="198" y="100" width="15" height="15" fill="#FFFFFF" stroke="#2A9D8F" stroke-width="0.6"/>
+  <rect x="198" y="115" width="15" height="15" fill="#FFFFFF" stroke="#2A9D8F" stroke-width="0.6"/>
+  <rect x="198" y="130" width="15" height="15" fill="#D3EFEC" stroke="#2A9D8F" stroke-width="0.6"/>
+  <rect x="198" y="145" width="15" height="15" fill="#D3EFEC" stroke="#2A9D8F" stroke-width="0.6"/>
+  <rect x="198" y="160" width="15" height="15" fill="#D3EFEC" stroke="#2A9D8F" stroke-width="0.6"/>
+  <rect x="198" y="175" width="15" height="15" fill="#D3EFEC" stroke="#2A9D8F" stroke-width="0.6"/>
+  <rect x="198" y="190" width="15" height="15" fill="#FFFFFF" stroke="#2A9D8F" stroke-width="0.6"/>
+  <rect x="198" y="205" width="15" height="15" fill="#FFFFFF" stroke="#2A9D8F" stroke-width="0.6"/>
+  <rect x="198" y="220" width="15" height="15" fill="#FFFFFF" stroke="#2A9D8F" stroke-width="0.6"/>
+  <rect x="198" y="235" width="15" height="15" fill="#FFFFFF" stroke="#2A9D8F" stroke-width="0.6"/>
+  <text x="205.5" y="60" class="t" text-anchor="middle">d</text>
+
+  <!-- L panel: one contiguous slice per column, over the current block of rows -->
+  <text x="230" y="66" class="t" font-weight="bold">L: every selected column over x_rows 1</text>
+  <text x="230" y="80" class="s">Centered::pack_column, or a slice of X (reads_x_in_place)</text>
+  <rect x="230" y="96" width="16" height="16" fill="#D8EED6" stroke="#3E8E41" stroke-width="0.6"/>
+  <rect x="230" y="112" width="16" height="16" fill="#D8EED6" stroke="#3E8E41" stroke-width="0.6"/>
+  <rect x="230" y="128" width="16" height="16" fill="#D8EED6" stroke="#3E8E41" stroke-width="0.6"/>
+  <rect x="230" y="144" width="16" height="16" fill="#D8EED6" stroke="#3E8E41" stroke-width="0.6"/>
+  <text x="238" y="173" class="n" text-anchor="middle">0</text>
+  <rect x="251" y="96" width="16" height="16" fill="#D8EED6" stroke="#3E8E41" stroke-width="0.6"/>
+  <rect x="251" y="112" width="16" height="16" fill="#D8EED6" stroke="#3E8E41" stroke-width="0.6"/>
+  <rect x="251" y="128" width="16" height="16" fill="#D8EED6" stroke="#3E8E41" stroke-width="0.6"/>
+  <rect x="251" y="144" width="16" height="16" fill="#D8EED6" stroke="#3E8E41" stroke-width="0.6"/>
+  <text x="259" y="173" class="n" text-anchor="middle">1</text>
+  <rect x="272" y="96" width="16" height="16" fill="#D8EED6" stroke="#3E8E41" stroke-width="0.6"/>
+  <rect x="272" y="112" width="16" height="16" fill="#D8EED6" stroke="#3E8E41" stroke-width="0.6"/>
+  <rect x="272" y="128" width="16" height="16" fill="#D8EED6" stroke="#3E8E41" stroke-width="0.6"/>
+  <rect x="272" y="144" width="16" height="16" fill="#D8EED6" stroke="#3E8E41" stroke-width="0.6"/>
+  <text x="280" y="173" class="n" text-anchor="middle">2</text>
+  <rect x="293" y="96" width="16" height="16" fill="#D8EED6" stroke="#3E8E41" stroke-width="0.6"/>
+  <rect x="293" y="112" width="16" height="16" fill="#D8EED6" stroke="#3E8E41" stroke-width="0.6"/>
+  <rect x="293" y="128" width="16" height="16" fill="#D8EED6" stroke="#3E8E41" stroke-width="0.6"/>
+  <rect x="293" y="144" width="16" height="16" fill="#D8EED6" stroke="#3E8E41" stroke-width="0.6"/>
+  <text x="301" y="173" class="n" text-anchor="middle">3</text>
+  <rect x="314" y="96" width="16" height="16" fill="#D8EED6" stroke="#3E8E41" stroke-width="0.6"/>
+  <rect x="314" y="112" width="16" height="16" fill="#D8EED6" stroke="#3E8E41" stroke-width="0.6"/>
+  <rect x="314" y="128" width="16" height="16" fill="#D8EED6" stroke="#3E8E41" stroke-width="0.6"/>
+  <rect x="314" y="144" width="16" height="16" fill="#D8EED6" stroke="#3E8E41" stroke-width="0.6"/>
+  <text x="322" y="173" class="n" text-anchor="middle">4</text>
+  <rect x="335" y="96" width="16" height="16" fill="#D8EED6" stroke="#3E8E41" stroke-width="0.6"/>
+  <rect x="335" y="112" width="16" height="16" fill="#D8EED6" stroke="#3E8E41" stroke-width="0.6"/>
+  <rect x="335" y="128" width="16" height="16" fill="#D8EED6" stroke="#3E8E41" stroke-width="0.6"/>
+  <rect x="335" y="144" width="16" height="16" fill="#D8EED6" stroke="#3E8E41" stroke-width="0.6"/>
+  <text x="343" y="173" class="n" text-anchor="middle">5</text>
+  <rect x="356" y="96" width="16" height="16" fill="#D8EED6" stroke="#3E8E41" stroke-width="0.6"/>
+  <rect x="356" y="112" width="16" height="16" fill="#D8EED6" stroke="#3E8E41" stroke-width="0.6"/>
+  <rect x="356" y="128" width="16" height="16" fill="#D8EED6" stroke="#3E8E41" stroke-width="0.6"/>
+  <rect x="356" y="144" width="16" height="16" fill="#D8EED6" stroke="#3E8E41" stroke-width="0.6"/>
+  <text x="364" y="173" class="n" text-anchor="middle">6</text>
+  <rect x="377" y="96" width="16" height="16" fill="#D8EED6" stroke="#3E8E41" stroke-width="0.6"/>
+  <rect x="377" y="112" width="16" height="16" fill="#D8EED6" stroke="#3E8E41" stroke-width="0.6"/>
+  <rect x="377" y="128" width="16" height="16" fill="#D8EED6" stroke="#3E8E41" stroke-width="0.6"/>
+  <rect x="377" y="144" width="16" height="16" fill="#D8EED6" stroke="#3E8E41" stroke-width="0.6"/>
+  <text x="385" y="173" class="n" text-anchor="middle">7</text>
+  <line x1="219" y1="160" x2="222" y2="128" stroke="#555555" stroke-width="1.2" marker-end="url(#arrow)"/>
+  <text x="400" y="173" class="cs">l[j]</text>
+
+  <!-- R panel: d times the L columns of the current column block of out -->
+  <text x="230" y="214" class="t" font-weight="bold">R: d * L for out_cols 0 (columns 0-3 of out)</text>
+  <text x="230" y="228" class="s">packed again for every column block of out</text>
+  <rect x="230" y="236" width="16" height="16" fill="#FCE2C6" stroke="#D9730D" stroke-width="0.6"/>
+  <rect x="230" y="252" width="16" height="16" fill="#FCE2C6" stroke="#D9730D" stroke-width="0.6"/>
+  <rect x="230" y="268" width="16" height="16" fill="#FCE2C6" stroke="#D9730D" stroke-width="0.6"/>
+  <rect x="230" y="284" width="16" height="16" fill="#FCE2C6" stroke="#D9730D" stroke-width="0.6"/>
+  <text x="238" y="313" class="n" text-anchor="middle">0</text>
+  <rect x="251" y="236" width="16" height="16" fill="#FCE2C6" stroke="#D9730D" stroke-width="0.6"/>
+  <rect x="251" y="252" width="16" height="16" fill="#FCE2C6" stroke="#D9730D" stroke-width="0.6"/>
+  <rect x="251" y="268" width="16" height="16" fill="#FCE2C6" stroke="#D9730D" stroke-width="0.6"/>
+  <rect x="251" y="284" width="16" height="16" fill="#FCE2C6" stroke="#D9730D" stroke-width="0.6"/>
+  <text x="259" y="313" class="n" text-anchor="middle">1</text>
+  <rect x="272" y="236" width="16" height="16" fill="#FCE2C6" stroke="#D9730D" stroke-width="0.6"/>
+  <rect x="272" y="252" width="16" height="16" fill="#FCE2C6" stroke="#D9730D" stroke-width="0.6"/>
+  <rect x="272" y="268" width="16" height="16" fill="#FCE2C6" stroke="#D9730D" stroke-width="0.6"/>
+  <rect x="272" y="284" width="16" height="16" fill="#FCE2C6" stroke="#D9730D" stroke-width="0.6"/>
+  <text x="280" y="313" class="n" text-anchor="middle">2</text>
+  <rect x="293" y="236" width="16" height="16" fill="#FCE2C6" stroke="#D9730D" stroke-width="0.6"/>
+  <rect x="293" y="252" width="16" height="16" fill="#FCE2C6" stroke="#D9730D" stroke-width="0.6"/>
+  <rect x="293" y="268" width="16" height="16" fill="#FCE2C6" stroke="#D9730D" stroke-width="0.6"/>
+  <rect x="293" y="284" width="16" height="16" fill="#FCE2C6" stroke="#D9730D" stroke-width="0.6"/>
+  <text x="301" y="313" class="n" text-anchor="middle">3</text>
+  <text x="316" y="313" class="cs">r[j]</text>
+
+  <!-- out: lower triangle, column blocks left to right, row blocks from the diagonal down -->
+  <text x="710" y="44" class="t" text-anchor="middle">out (only the lower triangle is accumulated)</text>
+  <rect x="590" y="70" width="30" height="30" fill="#EADCF0" stroke="#C9B6D3" stroke-width="0.5"/>
+  <rect x="620" y="70" width="30" height="30" fill="#FFFFFF" stroke="#C9B6D3" stroke-width="0.5"/>
+  <rect x="650" y="70" width="30" height="30" fill="#FFFFFF" stroke="#C9B6D3" stroke-width="0.5"/>
+  <rect x="680" y="70" width="30" height="30" fill="#FFFFFF" stroke="#C9B6D3" stroke-width="0.5"/>
+  <rect x="710" y="70" width="30" height="30" fill="#FFFFFF" stroke="#C9B6D3" stroke-width="0.5"/>
+  <rect x="740" y="70" width="30" height="30" fill="#FFFFFF" stroke="#C9B6D3" stroke-width="0.5"/>
+  <rect x="770" y="70" width="30" height="30" fill="#FFFFFF" stroke="#C9B6D3" stroke-width="0.5"/>
+  <rect x="800" y="70" width="30" height="30" fill="#FFFFFF" stroke="#C9B6D3" stroke-width="0.5"/>
+  <rect x="590" y="100" width="30" height="30" fill="#EADCF0" stroke="#C9B6D3" stroke-width="0.5"/>
+  <rect x="620" y="100" width="30" height="30" fill="#EADCF0" stroke="#C9B6D3" stroke-width="0.5"/>
+  <rect x="650" y="100" width="30" height="30" fill="#FFFFFF" stroke="#C9B6D3" stroke-width="0.5"/>
+  <rect x="680" y="100" width="30" height="30" fill="#FFFFFF" stroke="#C9B6D3" stroke-width="0.5"/>
+  <rect x="710" y="100" width="30" height="30" fill="#FFFFFF" stroke="#C9B6D3" stroke-width="0.5"/>
+  <rect x="740" y="100" width="30" height="30" fill="#FFFFFF" stroke="#C9B6D3" stroke-width="0.5"/>
+  <rect x="770" y="100" width="30" height="30" fill="#FFFFFF" stroke="#C9B6D3" stroke-width="0.5"/>
+  <rect x="800" y="100" width="30" height="30" fill="#FFFFFF" stroke="#C9B6D3" stroke-width="0.5"/>
+  <rect x="590" y="130" width="30" height="30" fill="#EADCF0" stroke="#C9B6D3" stroke-width="0.5"/>
+  <rect x="620" y="130" width="30" height="30" fill="#EADCF0" stroke="#C9B6D3" stroke-width="0.5"/>
+  <rect x="650" y="130" width="30" height="30" fill="#EADCF0" stroke="#C9B6D3" stroke-width="0.5"/>
+  <rect x="680" y="130" width="30" height="30" fill="#FFFFFF" stroke="#C9B6D3" stroke-width="0.5"/>
+  <rect x="710" y="130" width="30" height="30" fill="#FFFFFF" stroke="#C9B6D3" stroke-width="0.5"/>
+  <rect x="740" y="130" width="30" height="30" fill="#FFFFFF" stroke="#C9B6D3" stroke-width="0.5"/>
+  <rect x="770" y="130" width="30" height="30" fill="#FFFFFF" stroke="#C9B6D3" stroke-width="0.5"/>
+  <rect x="800" y="130" width="30" height="30" fill="#FFFFFF" stroke="#C9B6D3" stroke-width="0.5"/>
+  <rect x="590" y="160" width="30" height="30" fill="#EADCF0" stroke="#C9B6D3" stroke-width="0.5"/>
+  <rect x="620" y="160" width="30" height="30" fill="#EADCF0" stroke="#C9B6D3" stroke-width="0.5"/>
+  <rect x="650" y="160" width="30" height="30" fill="#EADCF0" stroke="#C9B6D3" stroke-width="0.5"/>
+  <rect x="680" y="160" width="30" height="30" fill="#EADCF0" stroke="#C9B6D3" stroke-width="0.5"/>
+  <rect x="710" y="160" width="30" height="30" fill="#FFFFFF" stroke="#C9B6D3" stroke-width="0.5"/>
+  <rect x="740" y="160" width="30" height="30" fill="#FFFFFF" stroke="#C9B6D3" stroke-width="0.5"/>
+  <rect x="770" y="160" width="30" height="30" fill="#FFFFFF" stroke="#C9B6D3" stroke-width="0.5"/>
+  <rect x="800" y="160" width="30" height="30" fill="#FFFFFF" stroke="#C9B6D3" stroke-width="0.5"/>
+  <rect x="590" y="190" width="30" height="30" fill="#D9C2E3" stroke="#C9B6D3" stroke-width="0.5"/>
+  <rect x="620" y="190" width="30" height="30" fill="#D9C2E3" stroke="#C9B6D3" stroke-width="0.5"/>
+  <rect x="650" y="190" width="30" height="30" fill="#D9C2E3" stroke="#C9B6D3" stroke-width="0.5"/>
+  <rect x="680" y="190" width="30" height="30" fill="#D9C2E3" stroke="#C9B6D3" stroke-width="0.5"/>
+  <rect x="710" y="190" width="30" height="30" fill="#EADCF0" stroke="#C9B6D3" stroke-width="0.5"/>
+  <rect x="740" y="190" width="30" height="30" fill="#FFFFFF" stroke="#C9B6D3" stroke-width="0.5"/>
+  <rect x="770" y="190" width="30" height="30" fill="#FFFFFF" stroke="#C9B6D3" stroke-width="0.5"/>
+  <rect x="800" y="190" width="30" height="30" fill="#FFFFFF" stroke="#C9B6D3" stroke-width="0.5"/>
+  <rect x="590" y="220" width="30" height="30" fill="#D9C2E3" stroke="#C9B6D3" stroke-width="0.5"/>
+  <rect x="620" y="220" width="30" height="30" fill="#D9C2E3" stroke="#C9B6D3" stroke-width="0.5"/>
+  <rect x="650" y="220" width="30" height="30" fill="#D9C2E3" stroke="#C9B6D3" stroke-width="0.5"/>
+  <rect x="680" y="220" width="30" height="30" fill="#D9C2E3" stroke="#C9B6D3" stroke-width="0.5"/>
+  <rect x="710" y="220" width="30" height="30" fill="#EADCF0" stroke="#C9B6D3" stroke-width="0.5"/>
+  <rect x="740" y="220" width="30" height="30" fill="#EADCF0" stroke="#C9B6D3" stroke-width="0.5"/>
+  <rect x="770" y="220" width="30" height="30" fill="#FFFFFF" stroke="#C9B6D3" stroke-width="0.5"/>
+  <rect x="800" y="220" width="30" height="30" fill="#FFFFFF" stroke="#C9B6D3" stroke-width="0.5"/>
+  <rect x="590" y="250" width="30" height="30" fill="#EADCF0" stroke="#C9B6D3" stroke-width="0.5"/>
+  <rect x="620" y="250" width="30" height="30" fill="#EADCF0" stroke="#C9B6D3" stroke-width="0.5"/>
+  <rect x="650" y="250" width="30" height="30" fill="#EADCF0" stroke="#C9B6D3" stroke-width="0.5"/>
+  <rect x="680" y="250" width="30" height="30" fill="#EADCF0" stroke="#C9B6D3" stroke-width="0.5"/>
+  <rect x="710" y="250" width="30" height="30" fill="#EADCF0" stroke="#C9B6D3" stroke-width="0.5"/>
+  <rect x="740" y="250" width="30" height="30" fill="#EADCF0" stroke="#C9B6D3" stroke-width="0.5"/>
+  <rect x="770" y="250" width="30" height="30" fill="#EADCF0" stroke="#C9B6D3" stroke-width="0.5"/>
+  <rect x="800" y="250" width="30" height="30" fill="#FFFFFF" stroke="#C9B6D3" stroke-width="0.5"/>
+  <rect x="590" y="280" width="30" height="30" fill="#EADCF0" stroke="#C9B6D3" stroke-width="0.5"/>
+  <rect x="620" y="280" width="30" height="30" fill="#EADCF0" stroke="#C9B6D3" stroke-width="0.5"/>
+  <rect x="650" y="280" width="30" height="30" fill="#EADCF0" stroke="#C9B6D3" stroke-width="0.5"/>
+  <rect x="680" y="280" width="30" height="30" fill="#EADCF0" stroke="#C9B6D3" stroke-width="0.5"/>
+  <rect x="710" y="280" width="30" height="30" fill="#EADCF0" stroke="#C9B6D3" stroke-width="0.5"/>
+  <rect x="740" y="280" width="30" height="30" fill="#EADCF0" stroke="#C9B6D3" stroke-width="0.5"/>
+  <rect x="770" y="280" width="30" height="30" fill="#EADCF0" stroke="#C9B6D3" stroke-width="0.5"/>
+  <rect x="800" y="280" width="30" height="30" fill="#EADCF0" stroke="#C9B6D3" stroke-width="0.5"/>
+  <rect x="590" y="70" width="120" height="60" fill="none" stroke="#8E5C9E" stroke-width="1"/>
+  <circle cx="605" cy="116" r="10" fill="#FFFFFF" stroke="#8E5C9E" stroke-width="1"/>
+  <text x="605" y="120" class="t" text-anchor="middle" font-weight="bold">1</text>
+  <rect x="590" y="130" width="120" height="60" fill="none" stroke="#8E5C9E" stroke-width="1"/>
+  <circle cx="605" cy="176" r="10" fill="#FFFFFF" stroke="#8E5C9E" stroke-width="1"/>
+  <text x="605" y="180" class="t" text-anchor="middle" font-weight="bold">2</text>
+  <rect x="590" y="190" width="120" height="60" fill="none" stroke="#8E5C9E" stroke-width="2.4"/>
+  <circle cx="605" cy="236" r="10" fill="#FFFFFF" stroke="#8E5C9E" stroke-width="1"/>
+  <text x="605" y="240" class="t" text-anchor="middle" font-weight="bold">3</text>
+  <rect x="590" y="250" width="120" height="60" fill="none" stroke="#8E5C9E" stroke-width="1"/>
+  <circle cx="605" cy="296" r="10" fill="#FFFFFF" stroke="#8E5C9E" stroke-width="1"/>
+  <text x="605" y="300" class="t" text-anchor="middle" font-weight="bold">4</text>
+  <rect x="710" y="190" width="120" height="60" fill="none" stroke="#8E5C9E" stroke-width="1"/>
+  <circle cx="725" cy="236" r="10" fill="#FFFFFF" stroke="#8E5C9E" stroke-width="1"/>
+  <text x="725" y="240" class="t" text-anchor="middle" font-weight="bold">5</text>
+  <rect x="710" y="250" width="120" height="60" fill="none" stroke="#8E5C9E" stroke-width="1"/>
+  <circle cx="725" cy="296" r="10" fill="#FFFFFF" stroke="#8E5C9E" stroke-width="1"/>
+  <text x="725" y="300" class="t" text-anchor="middle" font-weight="bold">6</text>
+  <text x="650" y="62" class="n" text-anchor="middle">out_cols 0</text>
+  <text x="770" y="62" class="n" text-anchor="middle">out_cols 1</text>
+  <path d="M590,70 L830,310" fill="none" stroke="#8E5C9E" stroke-width="1" stroke-dasharray="4,3"/>
+  <text x="836" y="314" class="n">diagonal</text>
+  <path d="M322.0,94 C332.0,82 480,205 588,205" fill="none" stroke="#3E8E41" stroke-width="1.3" marker-end="url(#arrow)"/>
+  <path d="M343.0,94 C353.0,82 480,235 588,235" fill="none" stroke="#3E8E41" stroke-width="1.3" marker-end="url(#arrow)"/>
+  <path d="M344,266 C530,346 695,320 695,253" fill="none" stroke="#D9730D" stroke-width="1.3" marker-end="url(#arrow)"/>
+  <text x="660" y="332" class="cs" text-anchor="middle">block 3 = TriangleBlock { l: L[4..6], r: R, diag: 4 }</text>
+  <text x="660" y="348" class="s" text-anchor="middle">out[i, j] += l[i] . r[j] at or below the diagonal</text>
+
+  <!-- loop nest -->
+  <rect x="20" y="398" width="900" height="190" rx="6" fill="#FAFAFA" stroke="#CCCCCC" stroke-width="1"/>
+  <text x="34" y="422" class="c">for x_rows in x_row_blocks:                     // X_ROW_BLOCK = 512 selected rows, in order</text>
+  <text x="34" y="441" class="c">    l = pack every selected column over x_rows  // or borrow it from X</text>
+  <text x="34" y="460" class="c">    d = d[x_rows]</text>
+  <text x="34" y="479" class="c">    for out_cols in out_col_blocks:             // OUT_COL_BLOCK = 512 columns of out</text>
+  <text x="34" y="498" class="c">        r = d * l[out_cols]                     // contiguous multiply</text>
+  <text x="34" y="517" class="c">        for out_rows in out_row_blocks(out_cols):  // OUT_ROW_BLOCK = 32 rows, from out_cols.start down</text>
+  <text x="34" y="536" class="c">            TriangleBlock { l: l[out_rows], r, out[out_rows, out_cols] }</text>
+  <text x="34" y="566" class="s">Sandwich::walk. Each entry of out receives the blocks of rows of X in order, whichever level the threads split.</text>
+</svg>

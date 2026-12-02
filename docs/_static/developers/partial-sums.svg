@@ -1,0 +1,139 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="940" height="400" viewBox="0 0 940 400" role="img" aria-label="partial_sums: private copies per worker, added in worker order block by block">
+  <title>partial_sums: private copies per worker, added in worker order block by block</title>
+  <style>
+    text { white-space: pre; font-family: 'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif; fill: #222222; }
+    .h { font-size: 15px; font-weight: bold; }
+    .t { font-size: 13px; }
+    .s { font-size: 11px; fill: #555555; }
+    .c { font-family: 'DejaVu Sans Mono', Menlo, Consolas, monospace; font-size: 12px; }
+    .cs { font-family: 'DejaVu Sans Mono', Menlo, Consolas, monospace; font-size: 10.5px; fill: #333333; }
+    .n { font-size: 10px; fill: #444444; }
+  </style>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#555555"/>
+    </marker>
+    <pattern id="hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+      <line x1="0" y1="0" x2="0" y2="6" stroke="#C0392B" stroke-width="1.2"/>
+    </pattern>
+  </defs>
+  <rect x="0" y="0" width="940" height="400" fill="#FFFFFF"/>
+  <text x="20" y="24" class="t" font-weight="bold">partial_sums(n_workers, out, work): every worker accumulates into its own zeroed copy; then the copies are added to out</text>
+  <text x="20" y="42" class="s">REDUCE_BLOCK = 4096 entries per chunk of the reduction, drawn as 4</text>
+  <text x="160" y="86" class="s" text-anchor="end">worker 0: partial 0</text>
+  <rect x="170" y="70" width="24" height="24" fill="#DCE6F1" stroke="#4E79A7" stroke-width="0.7"/>
+  <rect x="194" y="70" width="24" height="24" fill="#DCE6F1" stroke="#4E79A7" stroke-width="0.7"/>
+  <rect x="218" y="70" width="24" height="24" fill="#DCE6F1" stroke="#4E79A7" stroke-width="0.7"/>
+  <rect x="242" y="70" width="24" height="24" fill="#DCE6F1" stroke="#4E79A7" stroke-width="0.7"/>
+  <rect x="266" y="70" width="24" height="24" fill="#DCE6F1" stroke="#4E79A7" stroke-width="0.7"/>
+  <rect x="290" y="70" width="24" height="24" fill="#DCE6F1" stroke="#4E79A7" stroke-width="0.7"/>
+  <rect x="314" y="70" width="24" height="24" fill="#DCE6F1" stroke="#4E79A7" stroke-width="0.7"/>
+  <rect x="338" y="70" width="24" height="24" fill="#DCE6F1" stroke="#4E79A7" stroke-width="0.7"/>
+  <rect x="362" y="70" width="24" height="24" fill="#DCE6F1" stroke="#4E79A7" stroke-width="0.7"/>
+  <rect x="386" y="70" width="24" height="24" fill="#DCE6F1" stroke="#4E79A7" stroke-width="0.7"/>
+  <rect x="410" y="70" width="24" height="24" fill="#DCE6F1" stroke="#4E79A7" stroke-width="0.7"/>
+  <rect x="434" y="70" width="24" height="24" fill="#DCE6F1" stroke="#4E79A7" stroke-width="0.7"/>
+  <rect x="458" y="70" width="24" height="24" fill="#DCE6F1" stroke="#4E79A7" stroke-width="0.7"/>
+  <rect x="482" y="70" width="24" height="24" fill="#DCE6F1" stroke="#4E79A7" stroke-width="0.7"/>
+  <rect x="506" y="70" width="24" height="24" fill="#DCE6F1" stroke="#4E79A7" stroke-width="0.7"/>
+  <rect x="530" y="70" width="24" height="24" fill="#DCE6F1" stroke="#4E79A7" stroke-width="0.7"/>
+  <text x="160" y="120" class="s" text-anchor="end">worker 1: partial 1</text>
+  <rect x="170" y="104" width="24" height="24" fill="#FDE3C8" stroke="#E07B00" stroke-width="0.7"/>
+  <rect x="194" y="104" width="24" height="24" fill="#FDE3C8" stroke="#E07B00" stroke-width="0.7"/>
+  <rect x="218" y="104" width="24" height="24" fill="#FDE3C8" stroke="#E07B00" stroke-width="0.7"/>
+  <rect x="242" y="104" width="24" height="24" fill="#FDE3C8" stroke="#E07B00" stroke-width="0.7"/>
+  <rect x="266" y="104" width="24" height="24" fill="#FDE3C8" stroke="#E07B00" stroke-width="0.7"/>
+  <rect x="290" y="104" width="24" height="24" fill="#FDE3C8" stroke="#E07B00" stroke-width="0.7"/>
+  <rect x="314" y="104" width="24" height="24" fill="#FDE3C8" stroke="#E07B00" stroke-width="0.7"/>
+  <rect x="338" y="104" width="24" height="24" fill="#FDE3C8" stroke="#E07B00" stroke-width="0.7"/>
+  <rect x="362" y="104" width="24" height="24" fill="#FDE3C8" stroke="#E07B00" stroke-width="0.7"/>
+  <rect x="386" y="104" width="24" height="24" fill="#FDE3C8" stroke="#E07B00" stroke-width="0.7"/>
+  <rect x="410" y="104" width="24" height="24" fill="#FDE3C8" stroke="#E07B00" stroke-width="0.7"/>
+  <rect x="434" y="104" width="24" height="24" fill="#FDE3C8" stroke="#E07B00" stroke-width="0.7"/>
+  <rect x="458" y="104" width="24" height="24" fill="#FDE3C8" stroke="#E07B00" stroke-width="0.7"/>
+  <rect x="482" y="104" width="24" height="24" fill="#FDE3C8" stroke="#E07B00" stroke-width="0.7"/>
+  <rect x="506" y="104" width="24" height="24" fill="#FDE3C8" stroke="#E07B00" stroke-width="0.7"/>
+  <rect x="530" y="104" width="24" height="24" fill="#FDE3C8" stroke="#E07B00" stroke-width="0.7"/>
+  <text x="160" y="154" class="s" text-anchor="end">worker 2: partial 2</text>
+  <rect x="170" y="138" width="24" height="24" fill="#DDEFD9" stroke="#3E8E41" stroke-width="0.7"/>
+  <rect x="194" y="138" width="24" height="24" fill="#DDEFD9" stroke="#3E8E41" stroke-width="0.7"/>
+  <rect x="218" y="138" width="24" height="24" fill="#DDEFD9" stroke="#3E8E41" stroke-width="0.7"/>
+  <rect x="242" y="138" width="24" height="24" fill="#DDEFD9" stroke="#3E8E41" stroke-width="0.7"/>
+  <rect x="266" y="138" width="24" height="24" fill="#DDEFD9" stroke="#3E8E41" stroke-width="0.7"/>
+  <rect x="290" y="138" width="24" height="24" fill="#DDEFD9" stroke="#3E8E41" stroke-width="0.7"/>
+  <rect x="314" y="138" width="24" height="24" fill="#DDEFD9" stroke="#3E8E41" stroke-width="0.7"/>
+  <rect x="338" y="138" width="24" height="24" fill="#DDEFD9" stroke="#3E8E41" stroke-width="0.7"/>
+  <rect x="362" y="138" width="24" height="24" fill="#DDEFD9" stroke="#3E8E41" stroke-width="0.7"/>
+  <rect x="386" y="138" width="24" height="24" fill="#DDEFD9" stroke="#3E8E41" stroke-width="0.7"/>
+  <rect x="410" y="138" width="24" height="24" fill="#DDEFD9" stroke="#3E8E41" stroke-width="0.7"/>
+  <rect x="434" y="138" width="24" height="24" fill="#DDEFD9" stroke="#3E8E41" stroke-width="0.7"/>
+  <rect x="458" y="138" width="24" height="24" fill="#DDEFD9" stroke="#3E8E41" stroke-width="0.7"/>
+  <rect x="482" y="138" width="24" height="24" fill="#DDEFD9" stroke="#3E8E41" stroke-width="0.7"/>
+  <rect x="506" y="138" width="24" height="24" fill="#DDEFD9" stroke="#3E8E41" stroke-width="0.7"/>
+  <rect x="530" y="138" width="24" height="24" fill="#DDEFD9" stroke="#3E8E41" stroke-width="0.7"/>
+  <text x="160" y="188" class="s" text-anchor="end">worker 3: partial 3</text>
+  <rect x="170" y="172" width="24" height="24" fill="#F8D7D9" stroke="#C0392B" stroke-width="0.7"/>
+  <rect x="194" y="172" width="24" height="24" fill="#F8D7D9" stroke="#C0392B" stroke-width="0.7"/>
+  <rect x="218" y="172" width="24" height="24" fill="#F8D7D9" stroke="#C0392B" stroke-width="0.7"/>
+  <rect x="242" y="172" width="24" height="24" fill="#F8D7D9" stroke="#C0392B" stroke-width="0.7"/>
+  <rect x="266" y="172" width="24" height="24" fill="#F8D7D9" stroke="#C0392B" stroke-width="0.7"/>
+  <rect x="290" y="172" width="24" height="24" fill="#F8D7D9" stroke="#C0392B" stroke-width="0.7"/>
+  <rect x="314" y="172" width="24" height="24" fill="#F8D7D9" stroke="#C0392B" stroke-width="0.7"/>
+  <rect x="338" y="172" width="24" height="24" fill="#F8D7D9" stroke="#C0392B" stroke-width="0.7"/>
+  <rect x="362" y="172" width="24" height="24" fill="#F8D7D9" stroke="#C0392B" stroke-width="0.7"/>
+  <rect x="386" y="172" width="24" height="24" fill="#F8D7D9" stroke="#C0392B" stroke-width="0.7"/>
+  <rect x="410" y="172" width="24" height="24" fill="#F8D7D9" stroke="#C0392B" stroke-width="0.7"/>
+  <rect x="434" y="172" width="24" height="24" fill="#F8D7D9" stroke="#C0392B" stroke-width="0.7"/>
+  <rect x="458" y="172" width="24" height="24" fill="#F8D7D9" stroke="#C0392B" stroke-width="0.7"/>
+  <rect x="482" y="172" width="24" height="24" fill="#F8D7D9" stroke="#C0392B" stroke-width="0.7"/>
+  <rect x="506" y="172" width="24" height="24" fill="#F8D7D9" stroke="#C0392B" stroke-width="0.7"/>
+  <rect x="530" y="172" width="24" height="24" fill="#F8D7D9" stroke="#C0392B" stroke-width="0.7"/>
+  <text x="160" y="252" class="t" text-anchor="end">out</text>
+  <rect x="170" y="236" width="24" height="24" fill="#EADCF0" stroke="#8E5C9E" stroke-width="0.7"/>
+  <rect x="194" y="236" width="24" height="24" fill="#EADCF0" stroke="#8E5C9E" stroke-width="0.7"/>
+  <rect x="218" y="236" width="24" height="24" fill="#EADCF0" stroke="#8E5C9E" stroke-width="0.7"/>
+  <rect x="242" y="236" width="24" height="24" fill="#EADCF0" stroke="#8E5C9E" stroke-width="0.7"/>
+  <rect x="266" y="236" width="24" height="24" fill="#EADCF0" stroke="#8E5C9E" stroke-width="0.7"/>
+  <rect x="290" y="236" width="24" height="24" fill="#EADCF0" stroke="#8E5C9E" stroke-width="0.7"/>
+  <rect x="314" y="236" width="24" height="24" fill="#EADCF0" stroke="#8E5C9E" stroke-width="0.7"/>
+  <rect x="338" y="236" width="24" height="24" fill="#EADCF0" stroke="#8E5C9E" stroke-width="0.7"/>
+  <rect x="362" y="236" width="24" height="24" fill="#EADCF0" stroke="#8E5C9E" stroke-width="0.7"/>
+  <rect x="386" y="236" width="24" height="24" fill="#EADCF0" stroke="#8E5C9E" stroke-width="0.7"/>
+  <rect x="410" y="236" width="24" height="24" fill="#EADCF0" stroke="#8E5C9E" stroke-width="0.7"/>
+  <rect x="434" y="236" width="24" height="24" fill="#EADCF0" stroke="#8E5C9E" stroke-width="0.7"/>
+  <rect x="458" y="236" width="24" height="24" fill="#EADCF0" stroke="#8E5C9E" stroke-width="0.7"/>
+  <rect x="482" y="236" width="24" height="24" fill="#EADCF0" stroke="#8E5C9E" stroke-width="0.7"/>
+  <rect x="506" y="236" width="24" height="24" fill="#EADCF0" stroke="#8E5C9E" stroke-width="0.7"/>
+  <rect x="530" y="236" width="24" height="24" fill="#EADCF0" stroke="#8E5C9E" stroke-width="0.7"/>
+  <rect x="170" y="64" width="96" height="202" fill="none" stroke="#333333" stroke-width="1.2" stroke-dasharray="5,3"/>
+  <text x="218" y="282" class="n" text-anchor="middle">chunk 0: any thread</text>
+  <rect x="266" y="64" width="96" height="202" fill="none" stroke="#333333" stroke-width="1.2" stroke-dasharray="5,3"/>
+  <text x="314" y="282" class="n" text-anchor="middle">chunk 1: any thread</text>
+  <rect x="362" y="64" width="96" height="202" fill="none" stroke="#333333" stroke-width="1.2" stroke-dasharray="5,3"/>
+  <text x="410" y="282" class="n" text-anchor="middle">chunk 2: any thread</text>
+  <rect x="458" y="64" width="96" height="202" fill="none" stroke="#333333" stroke-width="1.2" stroke-dasharray="5,3"/>
+  <text x="506" y="282" class="n" text-anchor="middle">chunk 3: any thread</text>
+  <rect x="290" y="70" width="24" height="24" fill="none" stroke="#C0392B" stroke-width="2"/>
+  <text x="302" y="86" class="n" text-anchor="middle">p0</text>
+  <rect x="290" y="104" width="24" height="24" fill="none" stroke="#C0392B" stroke-width="2"/>
+  <text x="302" y="120" class="n" text-anchor="middle">p1</text>
+  <rect x="290" y="138" width="24" height="24" fill="none" stroke="#C0392B" stroke-width="2"/>
+  <text x="302" y="154" class="n" text-anchor="middle">p2</text>
+  <rect x="290" y="172" width="24" height="24" fill="none" stroke="#C0392B" stroke-width="2"/>
+  <text x="302" y="188" class="n" text-anchor="middle">p3</text>
+  <rect x="290" y="236" width="24" height="24" fill="none" stroke="#C0392B" stroke-width="2"/>
+  <line x1="302" y1="198" x2="302" y2="234" stroke="#C0392B" stroke-width="1.6" marker-end="url(#arrow)"/>
+  <text x="574" y="100" class="s">entry e of out, inside its chunk:</text>
+  <text x="574" y="118" class="cs">out[e] += p0[e]</text>
+  <text x="574" y="134" class="cs">out[e] += p1[e]</text>
+  <text x="574" y="150" class="cs">out[e] += p2[e]</text>
+  <text x="574" y="166" class="cs">out[e] += p3[e]</text>
+  <text x="574" y="188" class="s">always in worker order: the</text>
+  <text x="574" y="204" class="s">result depends on n_workers,</text>
+  <text x="574" y="220" class="s">never on thread timing</text>
+  <rect x="20" y="300" width="900" height="88" rx="6" fill="#FAFAFA" stroke="#CCCCCC" stroke-width="1"/>
+  <text x="32" y="322" class="t" font-weight="bold">Who uses it, and what each worker does</text>
+  <text x="32" y="342" class="cs">sandwich, Split::XRows:          worker w walks x_row_blocks.part(w, n_workers) into its copy of out</text>
+  <text x="32" y="358" class="cs">products, the non-owning axis:   worker w runs blocks.part(w, n_workers) into its copy (BlockAxis)</text>
+  <text x="32" y="374" class="cs">row_partials (categorical):       worker w scatters rows w*chunk .. (w+1)*chunk into its copy</text>
+</svg>

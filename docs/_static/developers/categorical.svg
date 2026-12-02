@@ -1,0 +1,149 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="940" height="480" viewBox="0 0 940 480" role="img" aria-label="The categorical kernels: a scatter over rows and a gather over rows">
+  <title>The categorical kernels: a scatter over rows and a gather over rows</title>
+  <style>
+    text { white-space: pre; font-family: 'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif; fill: #222222; }
+    .h { font-size: 15px; font-weight: bold; }
+    .t { font-size: 13px; }
+    .s { font-size: 11px; fill: #555555; }
+    .c { font-family: 'DejaVu Sans Mono', Menlo, Consolas, monospace; font-size: 12px; }
+    .cs { font-family: 'DejaVu Sans Mono', Menlo, Consolas, monospace; font-size: 10.5px; fill: #333333; }
+    .n { font-size: 10px; fill: #444444; }
+  </style>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#555555"/>
+    </marker>
+    <pattern id="hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+      <line x1="0" y1="0" x2="0" y2="6" stroke="#C0392B" stroke-width="1.2"/>
+    </pattern>
+  </defs>
+  <rect x="0" y="0" width="940" height="480" fill="#FFFFFF"/>
+  <text x="20" y="24" class="s">indices: one int32 category per row (-1 = missing); the matrix has a one in column indices[row] of each row</text>
+
+  <!-- transpose_matvec -->
+  <text x="20" y="54" class="t" font-weight="bold">transpose_matvec (and sandwich_categorical): out[indices[row]] += v[row], a scatter</text>
+  <text x="112" y="127" class="cs" text-anchor="end">indices</text>
+  <rect x="120" y="110" width="26" height="26" fill="#DCE6F1" stroke="#4E79A7" stroke-width="0.8"/>
+  <text x="133" y="127" class="n" text-anchor="middle">2</text>
+  <rect x="146" y="110" width="26" height="26" fill="#DCE6F1" stroke="#4E79A7" stroke-width="0.8"/>
+  <text x="159" y="127" class="n" text-anchor="middle">0</text>
+  <rect x="172" y="110" width="26" height="26" fill="#DCE6F1" stroke="#4E79A7" stroke-width="0.8"/>
+  <text x="185" y="127" class="n" text-anchor="middle">3</text>
+  <rect x="198" y="110" width="26" height="26" fill="#DCE6F1" stroke="#4E79A7" stroke-width="0.8"/>
+  <text x="211" y="127" class="n" text-anchor="middle">1</text>
+  <rect x="224" y="110" width="26" height="26" fill="#FDE3C8" stroke="#E07B00" stroke-width="0.8"/>
+  <text x="237" y="127" class="n" text-anchor="middle">0</text>
+  <rect x="250" y="110" width="26" height="26" fill="#FDE3C8" stroke="#E07B00" stroke-width="0.8"/>
+  <text x="263" y="127" class="n" text-anchor="middle">2</text>
+  <rect x="276" y="110" width="26" height="26" fill="#FDE3C8" stroke="#E07B00" stroke-width="0.8"/>
+  <text x="289" y="127" class="n" text-anchor="middle" style="fill:#C0392B">-1</text>
+  <rect x="302" y="110" width="26" height="26" fill="#FDE3C8" stroke="#E07B00" stroke-width="0.8"/>
+  <text x="315" y="127" class="n" text-anchor="middle">3</text>
+  <rect x="328" y="110" width="26" height="26" fill="#DDEFD9" stroke="#3E8E41" stroke-width="0.8"/>
+  <text x="341" y="127" class="n" text-anchor="middle">1</text>
+  <rect x="354" y="110" width="26" height="26" fill="#DDEFD9" stroke="#3E8E41" stroke-width="0.8"/>
+  <text x="367" y="127" class="n" text-anchor="middle">2</text>
+  <rect x="380" y="110" width="26" height="26" fill="#DDEFD9" stroke="#3E8E41" stroke-width="0.8"/>
+  <text x="393" y="127" class="n" text-anchor="middle">0</text>
+  <rect x="406" y="110" width="26" height="26" fill="#DDEFD9" stroke="#3E8E41" stroke-width="0.8"/>
+  <text x="419" y="127" class="n" text-anchor="middle">3</text>
+  <text x="112" y="154" class="cs" text-anchor="end">v</text>
+  <rect x="120" y="138" width="26" height="26" fill="#D3EFEC" stroke="#2A9D8F" stroke-width="0.6"/>
+  <rect x="146" y="138" width="26" height="26" fill="#D3EFEC" stroke="#2A9D8F" stroke-width="0.6"/>
+  <rect x="172" y="138" width="26" height="26" fill="#D3EFEC" stroke="#2A9D8F" stroke-width="0.6"/>
+  <rect x="198" y="138" width="26" height="26" fill="#D3EFEC" stroke="#2A9D8F" stroke-width="0.6"/>
+  <rect x="224" y="138" width="26" height="26" fill="#D3EFEC" stroke="#2A9D8F" stroke-width="0.6"/>
+  <rect x="250" y="138" width="26" height="26" fill="#D3EFEC" stroke="#2A9D8F" stroke-width="0.6"/>
+  <rect x="276" y="138" width="26" height="26" fill="#D3EFEC" stroke="#2A9D8F" stroke-width="0.6"/>
+  <rect x="302" y="138" width="26" height="26" fill="#D3EFEC" stroke="#2A9D8F" stroke-width="0.6"/>
+  <rect x="328" y="138" width="26" height="26" fill="#D3EFEC" stroke="#2A9D8F" stroke-width="0.6"/>
+  <rect x="354" y="138" width="26" height="26" fill="#D3EFEC" stroke="#2A9D8F" stroke-width="0.6"/>
+  <rect x="380" y="138" width="26" height="26" fill="#D3EFEC" stroke="#2A9D8F" stroke-width="0.6"/>
+  <rect x="406" y="138" width="26" height="26" fill="#D3EFEC" stroke="#2A9D8F" stroke-width="0.6"/>
+  <path d="M122,168 L122,174 L222,174 L222,168" fill="none" stroke="#555555" stroke-width="1"/>
+  <text x="172" y="188" class="s" text-anchor="middle">rows of thread 0</text>
+  <path d="M226,168 L226,174 L326,174 L326,168" fill="none" stroke="#555555" stroke-width="1"/>
+  <text x="276" y="188" class="s" text-anchor="middle">rows of thread 1</text>
+  <path d="M330,168 L330,174 L430,174 L430,168" fill="none" stroke="#555555" stroke-width="1"/>
+  <text x="380" y="188" class="s" text-anchor="middle">rows of thread 2</text>
+  <text x="514" y="131" class="s" text-anchor="end">copy 0</text>
+  <rect x="520" y="114" width="26" height="26" fill="#DCE6F1" stroke="#4E79A7" stroke-width="0.8"/>
+  <rect x="546" y="114" width="26" height="26" fill="#DCE6F1" stroke="#4E79A7" stroke-width="0.8"/>
+  <rect x="572" y="114" width="26" height="26" fill="#DCE6F1" stroke="#4E79A7" stroke-width="0.8"/>
+  <rect x="598" y="114" width="26" height="26" fill="#DCE6F1" stroke="#4E79A7" stroke-width="0.8"/>
+  <text x="514" y="163" class="s" text-anchor="end">copy 1</text>
+  <rect x="520" y="146" width="26" height="26" fill="#FDE3C8" stroke="#E07B00" stroke-width="0.8"/>
+  <rect x="546" y="146" width="26" height="26" fill="#FDE3C8" stroke="#E07B00" stroke-width="0.8"/>
+  <rect x="572" y="146" width="26" height="26" fill="#FDE3C8" stroke="#E07B00" stroke-width="0.8"/>
+  <rect x="598" y="146" width="26" height="26" fill="#FDE3C8" stroke="#E07B00" stroke-width="0.8"/>
+  <text x="514" y="195" class="s" text-anchor="end">copy 2</text>
+  <rect x="520" y="178" width="26" height="26" fill="#DDEFD9" stroke="#3E8E41" stroke-width="0.8"/>
+  <rect x="546" y="178" width="26" height="26" fill="#DDEFD9" stroke="#3E8E41" stroke-width="0.8"/>
+  <rect x="572" y="178" width="26" height="26" fill="#DDEFD9" stroke="#3E8E41" stroke-width="0.8"/>
+  <rect x="598" y="178" width="26" height="26" fill="#DDEFD9" stroke="#3E8E41" stroke-width="0.8"/>
+  <text x="634" y="150" class="s">one copy of out (n_cols) per thread;</text>
+  <text x="634" y="166" class="s">row_partials sums them in thread order</text>
+  <text x="634" y="182" class="s">(one thread, directly on out, below</text>
+  <text x="634" y="198" class="s">PARALLEL_MIN_ROWS rows or if n_cols &gt; rows)</text>
+  <path d="M133.0,108 C133.0,70 585.0,70 585.0,112" fill="none" stroke="#4E79A7" stroke-width="1.1" marker-end="url(#arrow)"/>
+  <path d="M159.0,108 C159.0,70 533.0,70 533.0,112" fill="none" stroke="#4E79A7" stroke-width="1.1" marker-end="url(#arrow)"/>
+  <path d="M185.0,108 C185.0,70 611.0,70 611.0,112" fill="none" stroke="#4E79A7" stroke-width="1.1" marker-end="url(#arrow)"/>
+  <path d="M211.0,108 C211.0,70 559.0,70 559.0,112" fill="none" stroke="#4E79A7" stroke-width="1.1" marker-end="url(#arrow)"/>
+  <text x="533" y="222" class="n" text-anchor="middle">0</text>
+  <text x="559" y="222" class="n" text-anchor="middle">1</text>
+  <text x="585" y="222" class="n" text-anchor="middle">2</text>
+  <text x="611" y="222" class="n" text-anchor="middle">3</text>
+  <text x="514" y="222" class="n" text-anchor="end">column</text>
+
+  <!-- matvec -->
+  <text x="20" y="260" class="t" font-weight="bold">matvec: out[row] += v[indices[row]], a gather</text>
+  <text x="112" y="367" class="cs" text-anchor="end">indices</text>
+  <rect x="120" y="350" width="26" height="26" fill="#DCE6F1" stroke="#4E79A7" stroke-width="0.8"/>
+  <text x="133" y="367" class="n" text-anchor="middle">2</text>
+  <rect x="146" y="350" width="26" height="26" fill="#DCE6F1" stroke="#4E79A7" stroke-width="0.8"/>
+  <text x="159" y="367" class="n" text-anchor="middle">0</text>
+  <rect x="172" y="350" width="26" height="26" fill="#DCE6F1" stroke="#4E79A7" stroke-width="0.8"/>
+  <text x="185" y="367" class="n" text-anchor="middle">3</text>
+  <rect x="198" y="350" width="26" height="26" fill="#DCE6F1" stroke="#4E79A7" stroke-width="0.8"/>
+  <text x="211" y="367" class="n" text-anchor="middle">1</text>
+  <rect x="224" y="350" width="26" height="26" fill="#FDE3C8" stroke="#E07B00" stroke-width="0.8"/>
+  <text x="237" y="367" class="n" text-anchor="middle">0</text>
+  <rect x="250" y="350" width="26" height="26" fill="#FDE3C8" stroke="#E07B00" stroke-width="0.8"/>
+  <text x="263" y="367" class="n" text-anchor="middle">2</text>
+  <rect x="276" y="350" width="26" height="26" fill="#FDE3C8" stroke="#E07B00" stroke-width="0.8"/>
+  <text x="289" y="367" class="n" text-anchor="middle" style="fill:#C0392B">-1</text>
+  <rect x="302" y="350" width="26" height="26" fill="#FDE3C8" stroke="#E07B00" stroke-width="0.8"/>
+  <text x="315" y="367" class="n" text-anchor="middle">3</text>
+  <rect x="328" y="350" width="26" height="26" fill="#DDEFD9" stroke="#3E8E41" stroke-width="0.8"/>
+  <text x="341" y="367" class="n" text-anchor="middle">1</text>
+  <rect x="354" y="350" width="26" height="26" fill="#DDEFD9" stroke="#3E8E41" stroke-width="0.8"/>
+  <text x="367" y="367" class="n" text-anchor="middle">2</text>
+  <rect x="380" y="350" width="26" height="26" fill="#DDEFD9" stroke="#3E8E41" stroke-width="0.8"/>
+  <text x="393" y="367" class="n" text-anchor="middle">0</text>
+  <rect x="406" y="350" width="26" height="26" fill="#DDEFD9" stroke="#3E8E41" stroke-width="0.8"/>
+  <text x="419" y="367" class="n" text-anchor="middle">3</text>
+  <text x="112" y="396" class="cs" text-anchor="end">out</text>
+  <rect x="120" y="380" width="26" height="26" fill="#DCE6F1" stroke="#8E5C9E" stroke-width="0.8"/>
+  <rect x="146" y="380" width="26" height="26" fill="#DCE6F1" stroke="#8E5C9E" stroke-width="0.8"/>
+  <rect x="172" y="380" width="26" height="26" fill="#DCE6F1" stroke="#8E5C9E" stroke-width="0.8"/>
+  <rect x="198" y="380" width="26" height="26" fill="#DCE6F1" stroke="#8E5C9E" stroke-width="0.8"/>
+  <rect x="224" y="380" width="26" height="26" fill="#FDE3C8" stroke="#8E5C9E" stroke-width="0.8"/>
+  <rect x="250" y="380" width="26" height="26" fill="#FDE3C8" stroke="#8E5C9E" stroke-width="0.8"/>
+  <rect x="276" y="380" width="26" height="26" fill="#FDE3C8" stroke="#8E5C9E" stroke-width="0.8"/>
+  <rect x="302" y="380" width="26" height="26" fill="#FDE3C8" stroke="#8E5C9E" stroke-width="0.8"/>
+  <rect x="328" y="380" width="26" height="26" fill="#DDEFD9" stroke="#8E5C9E" stroke-width="0.8"/>
+  <rect x="354" y="380" width="26" height="26" fill="#DDEFD9" stroke="#8E5C9E" stroke-width="0.8"/>
+  <rect x="380" y="380" width="26" height="26" fill="#DDEFD9" stroke="#8E5C9E" stroke-width="0.8"/>
+  <rect x="406" y="380" width="26" height="26" fill="#DDEFD9" stroke="#8E5C9E" stroke-width="0.8"/>
+  <text x="514" y="297" class="cs" text-anchor="end">v</text>
+  <rect x="520" y="280" width="26" height="26" fill="#D3EFEC" stroke="#2A9D8F" stroke-width="0.8"/>
+  <rect x="546" y="280" width="26" height="26" fill="#D3EFEC" stroke="#2A9D8F" stroke-width="0.8"/>
+  <rect x="572" y="280" width="26" height="26" fill="#D3EFEC" stroke="#2A9D8F" stroke-width="0.8"/>
+  <rect x="598" y="280" width="26" height="26" fill="#D3EFEC" stroke="#2A9D8F" stroke-width="0.8"/>
+  <path d="M533.0,307 C533.0,340 237.0,310 237.0,348" fill="none" stroke="#E07B00" stroke-width="1.1" marker-end="url(#arrow)"/>
+  <path d="M585.0,307 C585.0,340 263.0,310 263.0,348" fill="none" stroke="#E07B00" stroke-width="1.1" marker-end="url(#arrow)"/>
+  <path d="M611.0,307 C611.0,340 315.0,310 315.0,348" fill="none" stroke="#E07B00" stroke-width="1.1" marker-end="url(#arrow)"/>
+  <text x="120" y="430" class="s">chunks of VALIDATE_CHUNK rows (drawn as 4), split between threads; every chunk writes its own entries of out:</text>
+  <text x="120" y="446" class="s">no copies, no reduction. Rows whose category is -1 (or 0 with drop_first) are skipped by the MAY_SKIP kernel.</text>
+  <text x="120" y="466" class="s">Both: the category indexes out (scatter) or v (gather) through get(..), whose bounds check is the IndexError.</text>
+</svg>

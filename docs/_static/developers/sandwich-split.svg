@@ -1,0 +1,306 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="940" height="600" viewBox="0 0 940 600" role="img" aria-label="The two ways the threads split the sandwich walk">
+  <title>The two ways the threads split the sandwich walk</title>
+  <style>
+    text { white-space: pre; font-family: 'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif; fill: #222222; }
+    .h { font-size: 15px; font-weight: bold; }
+    .t { font-size: 13px; }
+    .s { font-size: 11px; fill: #555555; }
+    .c { font-family: 'DejaVu Sans Mono', Menlo, Consolas, monospace; font-size: 12px; }
+    .cs { font-family: 'DejaVu Sans Mono', Menlo, Consolas, monospace; font-size: 10.5px; fill: #333333; }
+    .n { font-size: 10px; fill: #444444; }
+  </style>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#555555"/>
+    </marker>
+    <pattern id="hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+      <line x1="0" y1="0" x2="0" y2="6" stroke="#C0392B" stroke-width="1.2"/>
+    </pattern>
+  </defs>
+  <rect x="0" y="0" width="940" height="600" fill="#FFFFFF"/>
+
+  <!-- Split::XRows -->
+  <rect x="10" y="10" width="455" height="440" rx="8" fill="#FCFCFC" stroke="#CCCCCC" stroke-width="1"/>
+  <text x="24" y="34" class="t" font-weight="bold">Split::XRows: workers take the blocks of rows of X</text>
+  <text x="24" y="52" class="cs">n_workers = min(x_blocks, threads)</text>
+  <text x="24" y="66" class="cs">worker w: x_row_blocks.part(w, n_workers)</text>
+  <rect x="40" y="92" width="80" height="33" fill="#DCE6F1" stroke="#4E79A7" stroke-width="1.2"/>
+  <text x="80" y="114" class="n" text-anchor="middle">x_rows 0</text>
+  <rect x="40" y="127" width="80" height="33" fill="#DCE6F1" stroke="#4E79A7" stroke-width="1.2"/>
+  <text x="80" y="149" class="n" text-anchor="middle">x_rows 1</text>
+  <rect x="40" y="162" width="80" height="33" fill="#FDE3C8" stroke="#E07B00" stroke-width="1.2"/>
+  <text x="80" y="184" class="n" text-anchor="middle">x_rows 2</text>
+  <rect x="40" y="197" width="80" height="33" fill="#FDE3C8" stroke="#E07B00" stroke-width="1.2"/>
+  <text x="80" y="219" class="n" text-anchor="middle">x_rows 3</text>
+  <rect x="40" y="232" width="80" height="33" fill="#DDEFD9" stroke="#3E8E41" stroke-width="1.2"/>
+  <text x="80" y="254" class="n" text-anchor="middle">x_rows 4</text>
+  <rect x="40" y="267" width="80" height="33" fill="#DDEFD9" stroke="#3E8E41" stroke-width="1.2"/>
+  <text x="80" y="289" class="n" text-anchor="middle">x_rows 5</text>
+  <rect x="40" y="302" width="80" height="33" fill="#F8D7D9" stroke="#C0392B" stroke-width="1.2"/>
+  <text x="80" y="324" class="n" text-anchor="middle">x_rows 6</text>
+  <rect x="40" y="337" width="80" height="33" fill="#F8D7D9" stroke="#C0392B" stroke-width="1.2"/>
+  <text x="80" y="359" class="n" text-anchor="middle">x_rows 7</text>
+  <text x="80" y="84" class="t" text-anchor="middle">X</text>
+  <line x1="124" y1="127" x2="178" y2="127" stroke="#4E79A7" stroke-width="1.2" marker-end="url(#arrow)"/>
+  <text x="184" y="117" class="s">worker 0: own L, R,</text>
+  <text x="184" y="131" class="s">walks its 2 blocks in order</text>
+  <rect x="340" y="104" width="10" height="10" fill="#DCE6F1" stroke="#4E79A7" stroke-width="0.5"/>
+  <rect x="340" y="114" width="10" height="10" fill="#DCE6F1" stroke="#4E79A7" stroke-width="0.5"/>
+  <rect x="350" y="114" width="10" height="10" fill="#DCE6F1" stroke="#4E79A7" stroke-width="0.5"/>
+  <rect x="340" y="124" width="10" height="10" fill="#DCE6F1" stroke="#4E79A7" stroke-width="0.5"/>
+  <rect x="350" y="124" width="10" height="10" fill="#DCE6F1" stroke="#4E79A7" stroke-width="0.5"/>
+  <rect x="360" y="124" width="10" height="10" fill="#DCE6F1" stroke="#4E79A7" stroke-width="0.5"/>
+  <rect x="340" y="134" width="10" height="10" fill="#DCE6F1" stroke="#4E79A7" stroke-width="0.5"/>
+  <rect x="350" y="134" width="10" height="10" fill="#DCE6F1" stroke="#4E79A7" stroke-width="0.5"/>
+  <rect x="360" y="134" width="10" height="10" fill="#DCE6F1" stroke="#4E79A7" stroke-width="0.5"/>
+  <rect x="370" y="134" width="10" height="10" fill="#DCE6F1" stroke="#4E79A7" stroke-width="0.5"/>
+  <rect x="340" y="144" width="10" height="10" fill="#DCE6F1" stroke="#4E79A7" stroke-width="0.5"/>
+  <rect x="350" y="144" width="10" height="10" fill="#DCE6F1" stroke="#4E79A7" stroke-width="0.5"/>
+  <rect x="360" y="144" width="10" height="10" fill="#DCE6F1" stroke="#4E79A7" stroke-width="0.5"/>
+  <rect x="370" y="144" width="10" height="10" fill="#DCE6F1" stroke="#4E79A7" stroke-width="0.5"/>
+  <rect x="380" y="144" width="10" height="10" fill="#DCE6F1" stroke="#4E79A7" stroke-width="0.5"/>
+  <text x="400" y="146" class="t" text-anchor="middle">+</text>
+  <line x1="124" y1="197" x2="178" y2="197" stroke="#E07B00" stroke-width="1.2" marker-end="url(#arrow)"/>
+  <text x="184" y="187" class="s">worker 1: own L, R,</text>
+  <text x="184" y="201" class="s">walks its 2 blocks in order</text>
+  <rect x="340" y="174" width="10" height="10" fill="#FDE3C8" stroke="#E07B00" stroke-width="0.5"/>
+  <rect x="340" y="184" width="10" height="10" fill="#FDE3C8" stroke="#E07B00" stroke-width="0.5"/>
+  <rect x="350" y="184" width="10" height="10" fill="#FDE3C8" stroke="#E07B00" stroke-width="0.5"/>
+  <rect x="340" y="194" width="10" height="10" fill="#FDE3C8" stroke="#E07B00" stroke-width="0.5"/>
+  <rect x="350" y="194" width="10" height="10" fill="#FDE3C8" stroke="#E07B00" stroke-width="0.5"/>
+  <rect x="360" y="194" width="10" height="10" fill="#FDE3C8" stroke="#E07B00" stroke-width="0.5"/>
+  <rect x="340" y="204" width="10" height="10" fill="#FDE3C8" stroke="#E07B00" stroke-width="0.5"/>
+  <rect x="350" y="204" width="10" height="10" fill="#FDE3C8" stroke="#E07B00" stroke-width="0.5"/>
+  <rect x="360" y="204" width="10" height="10" fill="#FDE3C8" stroke="#E07B00" stroke-width="0.5"/>
+  <rect x="370" y="204" width="10" height="10" fill="#FDE3C8" stroke="#E07B00" stroke-width="0.5"/>
+  <rect x="340" y="214" width="10" height="10" fill="#FDE3C8" stroke="#E07B00" stroke-width="0.5"/>
+  <rect x="350" y="214" width="10" height="10" fill="#FDE3C8" stroke="#E07B00" stroke-width="0.5"/>
+  <rect x="360" y="214" width="10" height="10" fill="#FDE3C8" stroke="#E07B00" stroke-width="0.5"/>
+  <rect x="370" y="214" width="10" height="10" fill="#FDE3C8" stroke="#E07B00" stroke-width="0.5"/>
+  <rect x="380" y="214" width="10" height="10" fill="#FDE3C8" stroke="#E07B00" stroke-width="0.5"/>
+  <text x="400" y="216" class="t" text-anchor="middle">+</text>
+  <line x1="124" y1="267" x2="178" y2="267" stroke="#3E8E41" stroke-width="1.2" marker-end="url(#arrow)"/>
+  <text x="184" y="257" class="s">worker 2: own L, R,</text>
+  <text x="184" y="271" class="s">walks its 2 blocks in order</text>
+  <rect x="340" y="244" width="10" height="10" fill="#DDEFD9" stroke="#3E8E41" stroke-width="0.5"/>
+  <rect x="340" y="254" width="10" height="10" fill="#DDEFD9" stroke="#3E8E41" stroke-width="0.5"/>
+  <rect x="350" y="254" width="10" height="10" fill="#DDEFD9" stroke="#3E8E41" stroke-width="0.5"/>
+  <rect x="340" y="264" width="10" height="10" fill="#DDEFD9" stroke="#3E8E41" stroke-width="0.5"/>
+  <rect x="350" y="264" width="10" height="10" fill="#DDEFD9" stroke="#3E8E41" stroke-width="0.5"/>
+  <rect x="360" y="264" width="10" height="10" fill="#DDEFD9" stroke="#3E8E41" stroke-width="0.5"/>
+  <rect x="340" y="274" width="10" height="10" fill="#DDEFD9" stroke="#3E8E41" stroke-width="0.5"/>
+  <rect x="350" y="274" width="10" height="10" fill="#DDEFD9" stroke="#3E8E41" stroke-width="0.5"/>
+  <rect x="360" y="274" width="10" height="10" fill="#DDEFD9" stroke="#3E8E41" stroke-width="0.5"/>
+  <rect x="370" y="274" width="10" height="10" fill="#DDEFD9" stroke="#3E8E41" stroke-width="0.5"/>
+  <rect x="340" y="284" width="10" height="10" fill="#DDEFD9" stroke="#3E8E41" stroke-width="0.5"/>
+  <rect x="350" y="284" width="10" height="10" fill="#DDEFD9" stroke="#3E8E41" stroke-width="0.5"/>
+  <rect x="360" y="284" width="10" height="10" fill="#DDEFD9" stroke="#3E8E41" stroke-width="0.5"/>
+  <rect x="370" y="284" width="10" height="10" fill="#DDEFD9" stroke="#3E8E41" stroke-width="0.5"/>
+  <rect x="380" y="284" width="10" height="10" fill="#DDEFD9" stroke="#3E8E41" stroke-width="0.5"/>
+  <text x="400" y="286" class="t" text-anchor="middle">+</text>
+  <line x1="124" y1="337" x2="178" y2="337" stroke="#C0392B" stroke-width="1.2" marker-end="url(#arrow)"/>
+  <text x="184" y="327" class="s">worker 3: own L, R,</text>
+  <text x="184" y="341" class="s">walks its 2 blocks in order</text>
+  <rect x="340" y="314" width="10" height="10" fill="#F8D7D9" stroke="#C0392B" stroke-width="0.5"/>
+  <rect x="340" y="324" width="10" height="10" fill="#F8D7D9" stroke="#C0392B" stroke-width="0.5"/>
+  <rect x="350" y="324" width="10" height="10" fill="#F8D7D9" stroke="#C0392B" stroke-width="0.5"/>
+  <rect x="340" y="334" width="10" height="10" fill="#F8D7D9" stroke="#C0392B" stroke-width="0.5"/>
+  <rect x="350" y="334" width="10" height="10" fill="#F8D7D9" stroke="#C0392B" stroke-width="0.5"/>
+  <rect x="360" y="334" width="10" height="10" fill="#F8D7D9" stroke="#C0392B" stroke-width="0.5"/>
+  <rect x="340" y="344" width="10" height="10" fill="#F8D7D9" stroke="#C0392B" stroke-width="0.5"/>
+  <rect x="350" y="344" width="10" height="10" fill="#F8D7D9" stroke="#C0392B" stroke-width="0.5"/>
+  <rect x="360" y="344" width="10" height="10" fill="#F8D7D9" stroke="#C0392B" stroke-width="0.5"/>
+  <rect x="370" y="344" width="10" height="10" fill="#F8D7D9" stroke="#C0392B" stroke-width="0.5"/>
+  <rect x="340" y="354" width="10" height="10" fill="#F8D7D9" stroke="#C0392B" stroke-width="0.5"/>
+  <rect x="350" y="354" width="10" height="10" fill="#F8D7D9" stroke="#C0392B" stroke-width="0.5"/>
+  <rect x="360" y="354" width="10" height="10" fill="#F8D7D9" stroke="#C0392B" stroke-width="0.5"/>
+  <rect x="370" y="354" width="10" height="10" fill="#F8D7D9" stroke="#C0392B" stroke-width="0.5"/>
+  <rect x="380" y="354" width="10" height="10" fill="#F8D7D9" stroke="#C0392B" stroke-width="0.5"/>
+  <text x="368" y="84" class="n" text-anchor="middle">private copies of out</text>
+  <text x="24" y="392" class="s">then partial_sums adds the copies to out in worker order 0, 1, 2, 3</text>
+  <text x="24" y="408" class="s">no coordination inside the walk; costs one out-sized buffer per worker</text>
+  <text x="24" y="424" class="s">(threads == 1 is this split with one worker, directly on out)</text>
+
+  <!-- Split::OutRows -->
+  <rect x="475" y="10" width="455" height="440" rx="8" fill="#FCFCFC" stroke="#CCCCCC" stroke-width="1"/>
+  <text x="489" y="34" class="t" font-weight="bold">Split::OutRows: one walk, parallel inside each step</text>
+  <text x="489" y="52" class="s">per block of rows of X, three fork-joins (pack_runs, pack_runs, for_each):</text>
+  <text x="500" y="78" class="s">1. pack L: columns split between threads</text>
+  <rect x="500" y="88" width="12" height="40" fill="#DCE6F1" stroke="#4E79A7" stroke-width="1"/>
+  <rect x="515" y="88" width="12" height="40" fill="#FDE3C8" stroke="#E07B00" stroke-width="1"/>
+  <rect x="530" y="88" width="12" height="40" fill="#DDEFD9" stroke="#3E8E41" stroke-width="1"/>
+  <rect x="545" y="88" width="12" height="40" fill="#F8D7D9" stroke="#C0392B" stroke-width="1"/>
+  <rect x="560" y="88" width="12" height="40" fill="#DCE6F1" stroke="#4E79A7" stroke-width="1"/>
+  <rect x="575" y="88" width="12" height="40" fill="#DDEFD9" stroke="#3E8E41" stroke-width="1"/>
+  <rect x="590" y="88" width="12" height="40" fill="#FDE3C8" stroke="#E07B00" stroke-width="1"/>
+  <rect x="605" y="88" width="12" height="40" fill="#F8D7D9" stroke="#C0392B" stroke-width="1"/>
+  <rect x="620" y="88" width="12" height="40" fill="#F8D7D9" stroke="#C0392B" stroke-width="1"/>
+  <rect x="635" y="88" width="12" height="40" fill="#DCE6F1" stroke="#4E79A7" stroke-width="1"/>
+  <rect x="650" y="88" width="12" height="40" fill="#FDE3C8" stroke="#E07B00" stroke-width="1"/>
+  <rect x="665" y="88" width="12" height="40" fill="#DDEFD9" stroke="#3E8E41" stroke-width="1"/>
+  <text x="688" y="114" class="n">(rayon assigns them)</text>
+  <text x="500" y="150" class="s">2. pack R for the column block: likewise</text>
+  <rect x="500" y="160" width="12" height="40" fill="#DDEFD9" stroke="#3E8E41" stroke-width="1"/>
+  <rect x="515" y="160" width="12" height="40" fill="#DCE6F1" stroke="#4E79A7" stroke-width="1"/>
+  <rect x="530" y="160" width="12" height="40" fill="#F8D7D9" stroke="#C0392B" stroke-width="1"/>
+  <rect x="545" y="160" width="12" height="40" fill="#FDE3C8" stroke="#E07B00" stroke-width="1"/>
+  <rect x="560" y="160" width="12" height="40" fill="#FDE3C8" stroke="#E07B00" stroke-width="1"/>
+  <rect x="575" y="160" width="12" height="40" fill="#DCE6F1" stroke="#4E79A7" stroke-width="1"/>
+  <text x="500" y="224" class="s">3. the row blocks of out (TriangleBlocks) of the column</text>
+  <text x="500" y="238" class="s">    block: each owns disjoint rows, split between threads</text>
+  <rect x="540" y="250" width="11" height="11" fill="#FDE3C8" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="540" y="261" width="11" height="11" fill="#FDE3C8" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="551" y="261" width="11" height="11" fill="#FDE3C8" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="540" y="272" width="11" height="11" fill="#F8D7D9" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="551" y="272" width="11" height="11" fill="#F8D7D9" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="562" y="272" width="11" height="11" fill="#F8D7D9" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="540" y="283" width="11" height="11" fill="#F8D7D9" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="551" y="283" width="11" height="11" fill="#F8D7D9" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="562" y="283" width="11" height="11" fill="#F8D7D9" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="573" y="283" width="11" height="11" fill="#F8D7D9" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="540" y="294" width="11" height="11" fill="#DCE6F1" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="551" y="294" width="11" height="11" fill="#DCE6F1" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="562" y="294" width="11" height="11" fill="#DCE6F1" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="573" y="294" width="11" height="11" fill="#DCE6F1" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="584" y="294" width="11" height="11" fill="#DCE6F1" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="540" y="305" width="11" height="11" fill="#DCE6F1" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="551" y="305" width="11" height="11" fill="#DCE6F1" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="562" y="305" width="11" height="11" fill="#DCE6F1" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="573" y="305" width="11" height="11" fill="#DCE6F1" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="584" y="305" width="11" height="11" fill="#DCE6F1" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="595" y="305" width="11" height="11" fill="#DCE6F1" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="540" y="316" width="11" height="11" fill="#DDEFD9" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="551" y="316" width="11" height="11" fill="#DDEFD9" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="562" y="316" width="11" height="11" fill="#DDEFD9" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="573" y="316" width="11" height="11" fill="#DDEFD9" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="584" y="316" width="11" height="11" fill="#DDEFD9" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="595" y="316" width="11" height="11" fill="#DDEFD9" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="606" y="316" width="11" height="11" fill="#DDEFD9" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="540" y="327" width="11" height="11" fill="#DDEFD9" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="551" y="327" width="11" height="11" fill="#DDEFD9" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="562" y="327" width="11" height="11" fill="#DDEFD9" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="573" y="327" width="11" height="11" fill="#DDEFD9" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="584" y="327" width="11" height="11" fill="#DDEFD9" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="595" y="327" width="11" height="11" fill="#DDEFD9" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="606" y="327" width="11" height="11" fill="#DDEFD9" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="617" y="327" width="11" height="11" fill="#DDEFD9" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="540" y="338" width="11" height="11" fill="#DCE6F1" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="551" y="338" width="11" height="11" fill="#DCE6F1" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="562" y="338" width="11" height="11" fill="#DCE6F1" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="573" y="338" width="11" height="11" fill="#DCE6F1" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="584" y="338" width="11" height="11" fill="#DCE6F1" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="595" y="338" width="11" height="11" fill="#DCE6F1" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="606" y="338" width="11" height="11" fill="#DCE6F1" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="617" y="338" width="11" height="11" fill="#DCE6F1" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="628" y="338" width="11" height="11" fill="#DCE6F1" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="540" y="349" width="11" height="11" fill="#DCE6F1" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="551" y="349" width="11" height="11" fill="#DCE6F1" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="562" y="349" width="11" height="11" fill="#DCE6F1" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="573" y="349" width="11" height="11" fill="#DCE6F1" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="584" y="349" width="11" height="11" fill="#DCE6F1" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="595" y="349" width="11" height="11" fill="#DCE6F1" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="606" y="349" width="11" height="11" fill="#DCE6F1" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="617" y="349" width="11" height="11" fill="#DCE6F1" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="628" y="349" width="11" height="11" fill="#DCE6F1" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="639" y="349" width="11" height="11" fill="#DCE6F1" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="540" y="360" width="11" height="11" fill="#FDE3C8" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="551" y="360" width="11" height="11" fill="#FDE3C8" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="562" y="360" width="11" height="11" fill="#FDE3C8" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="573" y="360" width="11" height="11" fill="#FDE3C8" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="584" y="360" width="11" height="11" fill="#FDE3C8" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="595" y="360" width="11" height="11" fill="#FDE3C8" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="606" y="360" width="11" height="11" fill="#FDE3C8" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="617" y="360" width="11" height="11" fill="#FDE3C8" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="628" y="360" width="11" height="11" fill="#FDE3C8" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="639" y="360" width="11" height="11" fill="#FDE3C8" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="650" y="360" width="11" height="11" fill="#FDE3C8" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="540" y="371" width="11" height="11" fill="#FDE3C8" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="551" y="371" width="11" height="11" fill="#FDE3C8" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="562" y="371" width="11" height="11" fill="#FDE3C8" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="573" y="371" width="11" height="11" fill="#FDE3C8" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="584" y="371" width="11" height="11" fill="#FDE3C8" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="595" y="371" width="11" height="11" fill="#FDE3C8" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="606" y="371" width="11" height="11" fill="#FDE3C8" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="617" y="371" width="11" height="11" fill="#FDE3C8" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="628" y="371" width="11" height="11" fill="#FDE3C8" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="639" y="371" width="11" height="11" fill="#FDE3C8" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="650" y="371" width="11" height="11" fill="#FDE3C8" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="661" y="371" width="11" height="11" fill="#FDE3C8" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="540" y="382" width="11" height="11" fill="#F8D7D9" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="551" y="382" width="11" height="11" fill="#F8D7D9" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="562" y="382" width="11" height="11" fill="#F8D7D9" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="573" y="382" width="11" height="11" fill="#F8D7D9" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="584" y="382" width="11" height="11" fill="#F8D7D9" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="595" y="382" width="11" height="11" fill="#F8D7D9" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="606" y="382" width="11" height="11" fill="#F8D7D9" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="617" y="382" width="11" height="11" fill="#F8D7D9" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="628" y="382" width="11" height="11" fill="#F8D7D9" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="639" y="382" width="11" height="11" fill="#F8D7D9" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="650" y="382" width="11" height="11" fill="#F8D7D9" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="661" y="382" width="11" height="11" fill="#F8D7D9" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="672" y="382" width="11" height="11" fill="#F8D7D9" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="540" y="393" width="11" height="11" fill="#F8D7D9" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="551" y="393" width="11" height="11" fill="#F8D7D9" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="562" y="393" width="11" height="11" fill="#F8D7D9" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="573" y="393" width="11" height="11" fill="#F8D7D9" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="584" y="393" width="11" height="11" fill="#F8D7D9" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="595" y="393" width="11" height="11" fill="#F8D7D9" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="606" y="393" width="11" height="11" fill="#F8D7D9" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="617" y="393" width="11" height="11" fill="#F8D7D9" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="628" y="393" width="11" height="11" fill="#F8D7D9" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="639" y="393" width="11" height="11" fill="#F8D7D9" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="650" y="393" width="11" height="11" fill="#F8D7D9" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="661" y="393" width="11" height="11" fill="#F8D7D9" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="672" y="393" width="11" height="11" fill="#F8D7D9" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="683" y="393" width="11" height="11" fill="#F8D7D9" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="540" y="404" width="11" height="11" fill="#DDEFD9" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="551" y="404" width="11" height="11" fill="#DDEFD9" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="562" y="404" width="11" height="11" fill="#DDEFD9" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="573" y="404" width="11" height="11" fill="#DDEFD9" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="584" y="404" width="11" height="11" fill="#DDEFD9" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="595" y="404" width="11" height="11" fill="#DDEFD9" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="606" y="404" width="11" height="11" fill="#DDEFD9" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="617" y="404" width="11" height="11" fill="#DDEFD9" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="628" y="404" width="11" height="11" fill="#DDEFD9" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="639" y="404" width="11" height="11" fill="#DDEFD9" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="650" y="404" width="11" height="11" fill="#DDEFD9" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="661" y="404" width="11" height="11" fill="#DDEFD9" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="672" y="404" width="11" height="11" fill="#DDEFD9" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="683" y="404" width="11" height="11" fill="#DDEFD9" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="694" y="404" width="11" height="11" fill="#DDEFD9" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="540" y="415" width="11" height="11" fill="#DDEFD9" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="551" y="415" width="11" height="11" fill="#DDEFD9" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="562" y="415" width="11" height="11" fill="#DDEFD9" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="573" y="415" width="11" height="11" fill="#DDEFD9" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="584" y="415" width="11" height="11" fill="#DDEFD9" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="595" y="415" width="11" height="11" fill="#DDEFD9" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="606" y="415" width="11" height="11" fill="#DDEFD9" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="617" y="415" width="11" height="11" fill="#DDEFD9" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="628" y="415" width="11" height="11" fill="#DDEFD9" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="639" y="415" width="11" height="11" fill="#DDEFD9" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="650" y="415" width="11" height="11" fill="#DDEFD9" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="661" y="415" width="11" height="11" fill="#DDEFD9" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="672" y="415" width="11" height="11" fill="#DDEFD9" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="683" y="415" width="11" height="11" fill="#DDEFD9" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="694" y="415" width="11" height="11" fill="#DDEFD9" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="705" y="415" width="11" height="11" fill="#DDEFD9" stroke="#BBBBBB" stroke-width="0.4"/>
+  <rect x="540" y="250" width="22" height="22" fill="none" stroke="#E07B00" stroke-width="1.3"/>
+  <rect x="540" y="272" width="44" height="22" fill="none" stroke="#C0392B" stroke-width="1.3"/>
+  <rect x="540" y="294" width="66" height="22" fill="none" stroke="#4E79A7" stroke-width="1.3"/>
+  <rect x="540" y="316" width="88" height="22" fill="none" stroke="#3E8E41" stroke-width="1.3"/>
+  <rect x="540" y="338" width="110" height="22" fill="none" stroke="#4E79A7" stroke-width="1.3"/>
+  <rect x="540" y="360" width="132" height="22" fill="none" stroke="#E07B00" stroke-width="1.3"/>
+  <rect x="540" y="382" width="154" height="22" fill="none" stroke="#C0392B" stroke-width="1.3"/>
+  <rect x="540" y="404" width="176" height="22" fill="none" stroke="#3E8E41" stroke-width="1.3"/>
+  <text x="728" y="310" class="n">one row block =</text>
+  <text x="728" y="324" class="n">OUT_ROW_BLOCK rows</text>
+  <text x="728" y="338" class="n">of this column block</text>
+
+  <!-- Sandwich::split -->
+  <rect x="10" y="466" width="920" height="124" rx="6" fill="#FAFAFA" stroke="#CCCCCC" stroke-width="1"/>
+  <text x="24" y="488" class="t" font-weight="bold">Sandwich::split(threads) picks XRows when threads == 1, or when both hold:</text>
+  <text x="24" y="510" class="c">copies_fit:     workers * n_cols &lt;= 2 * n_rows       // the copies are at most twice the part of X that is read</text>
+  <text x="24" y="530" class="c">enough_blocks:  2 * x_blocks &gt;= min(out_blocks, threads)</text>
+  <text x="24" y="550" class="s">where workers = min(x_blocks, threads), x_blocks = ceil(n_rows / X_ROW_BLOCK), out_blocks = ceil(n_cols / OUT_ROW_BLOCK)</text>
+  <text x="24" y="568" class="s">and n_rows, n_cols count the selected rows and columns. Below PARALLEL_MIN_TERMS terms the sandwich runs on one thread.</text>
+</svg>

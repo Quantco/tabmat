@@ -1,0 +1,195 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="800" viewBox="0 0 900 800" role="img" aria-label="The two reductions of a product over lanes, for both layouts and both products">
+  <title>The two reductions of a product over lanes, for both layouts and both products</title>
+  <style>
+    text { white-space: pre; font-family: 'DejaVu Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif; fill: #222222; }
+    .h { font-size: 15px; font-weight: bold; }
+    .t { font-size: 13px; }
+    .s { font-size: 11px; fill: #555555; }
+    .c { font-family: 'DejaVu Sans Mono', Menlo, Consolas, monospace; font-size: 12px; }
+    .cs { font-family: 'DejaVu Sans Mono', Menlo, Consolas, monospace; font-size: 10.5px; fill: #333333; }
+    .n { font-size: 10px; fill: #444444; }
+  </style>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#555555"/>
+    </marker>
+    <pattern id="hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+      <line x1="0" y1="0" x2="0" y2="6" stroke="#C0392B" stroke-width="1.2"/>
+    </pattern>
+  </defs>
+  <rect x="0" y="0" width="900" height="800" fill="#FFFFFF"/>
+  <text x="232" y="26" class="h" text-anchor="middle">matvec:  out[rows] += X @ v</text>
+  <text x="232" y="44" class="s" text-anchor="middle">a number per row of X</text>
+  <text x="672" y="26" class="h" text-anchor="middle">transpose_matvec:  out[cols] += X.T @ v</text>
+  <text x="672" y="44" class="s" text-anchor="middle">a number per column of X</text>
+  <rect x="12" y="60" width="440" height="360" rx="8" fill="#FCFCFC" stroke="#CCCCCC" stroke-width="1"/>
+  <text x="26" y="82" class="t" font-weight="bold">Fortran order: lanes are columns</text>
+  <text x="26" y="100" class="c">Reduce::AcrossLanes  (axpy_lanes)</text>
+  <rect x="180" y="172" width="26" height="26" fill="#DCE6F1" stroke="#9A9A9A" stroke-width="0.6"/>
+  <rect x="206" y="172" width="26" height="26" fill="#FDE3C8" stroke="#9A9A9A" stroke-width="0.6"/>
+  <rect x="232" y="172" width="26" height="26" fill="#DDEFD9" stroke="#9A9A9A" stroke-width="0.6"/>
+  <rect x="258" y="172" width="26" height="26" fill="#F8D7D9" stroke="#9A9A9A" stroke-width="0.6"/>
+  <rect x="180" y="198" width="26" height="26" fill="#DCE6F1" stroke="#9A9A9A" stroke-width="0.6"/>
+  <rect x="206" y="198" width="26" height="26" fill="#FDE3C8" stroke="#9A9A9A" stroke-width="0.6"/>
+  <rect x="232" y="198" width="26" height="26" fill="#DDEFD9" stroke="#9A9A9A" stroke-width="0.6"/>
+  <rect x="258" y="198" width="26" height="26" fill="#F8D7D9" stroke="#9A9A9A" stroke-width="0.6"/>
+  <rect x="180" y="224" width="26" height="26" fill="#DCE6F1" stroke="#9A9A9A" stroke-width="0.6"/>
+  <rect x="206" y="224" width="26" height="26" fill="#FDE3C8" stroke="#9A9A9A" stroke-width="0.6"/>
+  <rect x="232" y="224" width="26" height="26" fill="#DDEFD9" stroke="#9A9A9A" stroke-width="0.6"/>
+  <rect x="258" y="224" width="26" height="26" fill="#F8D7D9" stroke="#9A9A9A" stroke-width="0.6"/>
+  <rect x="180" y="250" width="26" height="26" fill="#DCE6F1" stroke="#9A9A9A" stroke-width="0.6"/>
+  <rect x="206" y="250" width="26" height="26" fill="#FDE3C8" stroke="#9A9A9A" stroke-width="0.6"/>
+  <rect x="232" y="250" width="26" height="26" fill="#DDEFD9" stroke="#9A9A9A" stroke-width="0.6"/>
+  <rect x="258" y="250" width="26" height="26" fill="#F8D7D9" stroke="#9A9A9A" stroke-width="0.6"/>
+  <rect x="180" y="276" width="26" height="26" fill="#DCE6F1" stroke="#9A9A9A" stroke-width="0.6"/>
+  <rect x="206" y="276" width="26" height="26" fill="#FDE3C8" stroke="#9A9A9A" stroke-width="0.6"/>
+  <rect x="232" y="276" width="26" height="26" fill="#DDEFD9" stroke="#9A9A9A" stroke-width="0.6"/>
+  <rect x="258" y="276" width="26" height="26" fill="#F8D7D9" stroke="#9A9A9A" stroke-width="0.6"/>
+  <rect x="180" y="132" width="26" height="26" fill="#D3EFEC" stroke="#2A9D8F" stroke-width="0.6"/>
+  <rect x="206" y="132" width="26" height="26" fill="#D3EFEC" stroke="#2A9D8F" stroke-width="0.6"/>
+  <rect x="232" y="132" width="26" height="26" fill="#D3EFEC" stroke="#2A9D8F" stroke-width="0.6"/>
+  <rect x="258" y="132" width="26" height="26" fill="#D3EFEC" stroke="#2A9D8F" stroke-width="0.6"/>
+  <text x="232" y="124" class="s" text-anchor="middle">v: one scalar per lane</text>
+  <rect x="354" y="172" width="26" height="26" fill="#EADCF0" stroke="#8E5C9E" stroke-width="0.6"/>
+  <rect x="354" y="198" width="26" height="26" fill="#EADCF0" stroke="#8E5C9E" stroke-width="0.6"/>
+  <rect x="354" y="224" width="26" height="26" fill="#EADCF0" stroke="#8E5C9E" stroke-width="0.6"/>
+  <rect x="354" y="250" width="26" height="26" fill="#EADCF0" stroke="#8E5C9E" stroke-width="0.6"/>
+  <rect x="354" y="276" width="26" height="26" fill="#EADCF0" stroke="#8E5C9E" stroke-width="0.6"/>
+  <text x="388" y="241" class="t">out</text>
+  <line x1="184" y1="185" x2="350" y2="185" stroke="#444444" stroke-width="1.2" marker-end="url(#arrow)"/>
+  <line x1="184" y1="211" x2="350" y2="211" stroke="#444444" stroke-width="1.2" marker-end="url(#arrow)"/>
+  <line x1="184" y1="237" x2="350" y2="237" stroke="#444444" stroke-width="1.2" marker-end="url(#arrow)"/>
+  <line x1="184" y1="263" x2="350" y2="263" stroke="#444444" stroke-width="1.2" marker-end="url(#arrow)"/>
+  <line x1="184" y1="289" x2="350" y2="289" stroke="#444444" stroke-width="1.2" marker-end="url(#arrow)"/>
+  <text x="367" y="320" class="s" text-anchor="middle">one per entry</text>
+  <text x="26" y="370" class="cs">out[k] += sum_t (x[t][k] - c) * v[t]   (lanes added up)</text>
+  <text x="26" y="388" class="s">the arrows cross the lanes: four lanes are streamed side by side</text>
+  <rect x="452" y="60" width="440" height="360" rx="8" fill="#FCFCFC" stroke="#CCCCCC" stroke-width="1"/>
+  <text x="466" y="82" class="t" font-weight="bold">Fortran order: lanes are columns</text>
+  <text x="466" y="100" class="c">Reduce::AlongLanes  (dot_lanes)</text>
+  <rect x="620" y="134" width="26" height="26" fill="#DCE6F1" stroke="#9A9A9A" stroke-width="0.6"/>
+  <rect x="646" y="134" width="26" height="26" fill="#FDE3C8" stroke="#9A9A9A" stroke-width="0.6"/>
+  <rect x="672" y="134" width="26" height="26" fill="#DDEFD9" stroke="#9A9A9A" stroke-width="0.6"/>
+  <rect x="698" y="134" width="26" height="26" fill="#F8D7D9" stroke="#9A9A9A" stroke-width="0.6"/>
+  <rect x="620" y="160" width="26" height="26" fill="#DCE6F1" stroke="#9A9A9A" stroke-width="0.6"/>
+  <rect x="646" y="160" width="26" height="26" fill="#FDE3C8" stroke="#9A9A9A" stroke-width="0.6"/>
+  <rect x="672" y="160" width="26" height="26" fill="#DDEFD9" stroke="#9A9A9A" stroke-width="0.6"/>
+  <rect x="698" y="160" width="26" height="26" fill="#F8D7D9" stroke="#9A9A9A" stroke-width="0.6"/>
+  <rect x="620" y="186" width="26" height="26" fill="#DCE6F1" stroke="#9A9A9A" stroke-width="0.6"/>
+  <rect x="646" y="186" width="26" height="26" fill="#FDE3C8" stroke="#9A9A9A" stroke-width="0.6"/>
+  <rect x="672" y="186" width="26" height="26" fill="#DDEFD9" stroke="#9A9A9A" stroke-width="0.6"/>
+  <rect x="698" y="186" width="26" height="26" fill="#F8D7D9" stroke="#9A9A9A" stroke-width="0.6"/>
+  <rect x="620" y="212" width="26" height="26" fill="#DCE6F1" stroke="#9A9A9A" stroke-width="0.6"/>
+  <rect x="646" y="212" width="26" height="26" fill="#FDE3C8" stroke="#9A9A9A" stroke-width="0.6"/>
+  <rect x="672" y="212" width="26" height="26" fill="#DDEFD9" stroke="#9A9A9A" stroke-width="0.6"/>
+  <rect x="698" y="212" width="26" height="26" fill="#F8D7D9" stroke="#9A9A9A" stroke-width="0.6"/>
+  <rect x="620" y="238" width="26" height="26" fill="#DCE6F1" stroke="#9A9A9A" stroke-width="0.6"/>
+  <rect x="646" y="238" width="26" height="26" fill="#FDE3C8" stroke="#9A9A9A" stroke-width="0.6"/>
+  <rect x="672" y="238" width="26" height="26" fill="#DDEFD9" stroke="#9A9A9A" stroke-width="0.6"/>
+  <rect x="698" y="238" width="26" height="26" fill="#F8D7D9" stroke="#9A9A9A" stroke-width="0.6"/>
+  <rect x="562" y="134" width="26" height="26" fill="#D3EFEC" stroke="#2A9D8F" stroke-width="0.6"/>
+  <rect x="562" y="160" width="26" height="26" fill="#D3EFEC" stroke="#2A9D8F" stroke-width="0.6"/>
+  <rect x="562" y="186" width="26" height="26" fill="#D3EFEC" stroke="#2A9D8F" stroke-width="0.6"/>
+  <rect x="562" y="212" width="26" height="26" fill="#D3EFEC" stroke="#2A9D8F" stroke-width="0.6"/>
+  <rect x="562" y="238" width="26" height="26" fill="#D3EFEC" stroke="#2A9D8F" stroke-width="0.6"/>
+  <text x="554" y="195" class="t" text-anchor="end">v</text>
+  <text x="554" y="211" class="cs" text-anchor="end">v[k]</text>
+  <text x="466" y="406" class="s">v[k]: weights shared by all lanes</text>
+  <rect x="620" y="308" width="26" height="26" fill="#EADCF0" stroke="#8E5C9E" stroke-width="0.6"/>
+  <rect x="646" y="308" width="26" height="26" fill="#EADCF0" stroke="#8E5C9E" stroke-width="0.6"/>
+  <rect x="672" y="308" width="26" height="26" fill="#EADCF0" stroke="#8E5C9E" stroke-width="0.6"/>
+  <rect x="698" y="308" width="26" height="26" fill="#EADCF0" stroke="#8E5C9E" stroke-width="0.6"/>
+  <text x="732" y="326" class="t">out</text>
+  <line x1="633" y1="138" x2="633" y2="304" stroke="#4E79A7" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <line x1="659" y1="138" x2="659" y2="304" stroke="#E07B00" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <line x1="685" y1="138" x2="685" y2="304" stroke="#3E8E41" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <line x1="711" y1="138" x2="711" y2="304" stroke="#C0392B" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <text x="672" y="350" class="s" text-anchor="middle">one per lane</text>
+  <text x="466" y="370" class="cs">out[t] += sum_k (x[t][k] - c) * v[k]   (dot along lane t)</text>
+  <text x="466" y="388" class="s">the arrows run along the lanes: each lane is read as one stream</text>
+  <rect x="12" y="432" width="440" height="360" rx="8" fill="#FCFCFC" stroke="#CCCCCC" stroke-width="1"/>
+  <text x="26" y="454" class="t" font-weight="bold">C order: lanes are rows</text>
+  <text x="26" y="472" class="c">Reduce::AlongLanes  (dot_lanes)</text>
+  <rect x="180" y="544" width="26" height="26" fill="#DCE6F1" stroke="#9A9A9A" stroke-width="0.6"/>
+  <rect x="206" y="544" width="26" height="26" fill="#DCE6F1" stroke="#9A9A9A" stroke-width="0.6"/>
+  <rect x="232" y="544" width="26" height="26" fill="#DCE6F1" stroke="#9A9A9A" stroke-width="0.6"/>
+  <rect x="258" y="544" width="26" height="26" fill="#DCE6F1" stroke="#9A9A9A" stroke-width="0.6"/>
+  <rect x="180" y="570" width="26" height="26" fill="#FDE3C8" stroke="#9A9A9A" stroke-width="0.6"/>
+  <rect x="206" y="570" width="26" height="26" fill="#FDE3C8" stroke="#9A9A9A" stroke-width="0.6"/>
+  <rect x="232" y="570" width="26" height="26" fill="#FDE3C8" stroke="#9A9A9A" stroke-width="0.6"/>
+  <rect x="258" y="570" width="26" height="26" fill="#FDE3C8" stroke="#9A9A9A" stroke-width="0.6"/>
+  <rect x="180" y="596" width="26" height="26" fill="#DDEFD9" stroke="#9A9A9A" stroke-width="0.6"/>
+  <rect x="206" y="596" width="26" height="26" fill="#DDEFD9" stroke="#9A9A9A" stroke-width="0.6"/>
+  <rect x="232" y="596" width="26" height="26" fill="#DDEFD9" stroke="#9A9A9A" stroke-width="0.6"/>
+  <rect x="258" y="596" width="26" height="26" fill="#DDEFD9" stroke="#9A9A9A" stroke-width="0.6"/>
+  <rect x="180" y="622" width="26" height="26" fill="#F8D7D9" stroke="#9A9A9A" stroke-width="0.6"/>
+  <rect x="206" y="622" width="26" height="26" fill="#F8D7D9" stroke="#9A9A9A" stroke-width="0.6"/>
+  <rect x="232" y="622" width="26" height="26" fill="#F8D7D9" stroke="#9A9A9A" stroke-width="0.6"/>
+  <rect x="258" y="622" width="26" height="26" fill="#F8D7D9" stroke="#9A9A9A" stroke-width="0.6"/>
+  <rect x="180" y="648" width="26" height="26" fill="#E8DFF5" stroke="#9A9A9A" stroke-width="0.6"/>
+  <rect x="206" y="648" width="26" height="26" fill="#E8DFF5" stroke="#9A9A9A" stroke-width="0.6"/>
+  <rect x="232" y="648" width="26" height="26" fill="#E8DFF5" stroke="#9A9A9A" stroke-width="0.6"/>
+  <rect x="258" y="648" width="26" height="26" fill="#E8DFF5" stroke="#9A9A9A" stroke-width="0.6"/>
+  <rect x="180" y="504" width="26" height="26" fill="#D3EFEC" stroke="#2A9D8F" stroke-width="0.6"/>
+  <rect x="206" y="504" width="26" height="26" fill="#D3EFEC" stroke="#2A9D8F" stroke-width="0.6"/>
+  <rect x="232" y="504" width="26" height="26" fill="#D3EFEC" stroke="#2A9D8F" stroke-width="0.6"/>
+  <rect x="258" y="504" width="26" height="26" fill="#D3EFEC" stroke="#2A9D8F" stroke-width="0.6"/>
+  <text x="232" y="496" class="s" text-anchor="middle">v: weights shared by all lanes</text>
+  <rect x="354" y="544" width="26" height="26" fill="#EADCF0" stroke="#8E5C9E" stroke-width="0.6"/>
+  <rect x="354" y="570" width="26" height="26" fill="#EADCF0" stroke="#8E5C9E" stroke-width="0.6"/>
+  <rect x="354" y="596" width="26" height="26" fill="#EADCF0" stroke="#8E5C9E" stroke-width="0.6"/>
+  <rect x="354" y="622" width="26" height="26" fill="#EADCF0" stroke="#8E5C9E" stroke-width="0.6"/>
+  <rect x="354" y="648" width="26" height="26" fill="#EADCF0" stroke="#8E5C9E" stroke-width="0.6"/>
+  <text x="388" y="613" class="t">out</text>
+  <line x1="184" y1="557" x2="350" y2="557" stroke="#4E79A7" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <line x1="184" y1="583" x2="350" y2="583" stroke="#E07B00" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <line x1="184" y1="609" x2="350" y2="609" stroke="#3E8E41" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <line x1="184" y1="635" x2="350" y2="635" stroke="#C0392B" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <line x1="184" y1="661" x2="350" y2="661" stroke="#7B5EA7" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <text x="367" y="692" class="s" text-anchor="middle">one per lane</text>
+  <text x="26" y="742" class="cs">out[t] += sum_k (x[t][k] - c) * v[k]   (dot along lane t)</text>
+  <text x="26" y="760" class="s">the arrows run along the lanes: each lane is read as one stream</text>
+  <rect x="452" y="432" width="440" height="360" rx="8" fill="#FCFCFC" stroke="#CCCCCC" stroke-width="1"/>
+  <text x="466" y="454" class="t" font-weight="bold">C order: lanes are rows</text>
+  <text x="466" y="472" class="c">Reduce::AcrossLanes  (axpy_lanes)</text>
+  <rect x="620" y="506" width="26" height="26" fill="#DCE6F1" stroke="#9A9A9A" stroke-width="0.6"/>
+  <rect x="646" y="506" width="26" height="26" fill="#DCE6F1" stroke="#9A9A9A" stroke-width="0.6"/>
+  <rect x="672" y="506" width="26" height="26" fill="#DCE6F1" stroke="#9A9A9A" stroke-width="0.6"/>
+  <rect x="698" y="506" width="26" height="26" fill="#DCE6F1" stroke="#9A9A9A" stroke-width="0.6"/>
+  <rect x="620" y="532" width="26" height="26" fill="#FDE3C8" stroke="#9A9A9A" stroke-width="0.6"/>
+  <rect x="646" y="532" width="26" height="26" fill="#FDE3C8" stroke="#9A9A9A" stroke-width="0.6"/>
+  <rect x="672" y="532" width="26" height="26" fill="#FDE3C8" stroke="#9A9A9A" stroke-width="0.6"/>
+  <rect x="698" y="532" width="26" height="26" fill="#FDE3C8" stroke="#9A9A9A" stroke-width="0.6"/>
+  <rect x="620" y="558" width="26" height="26" fill="#DDEFD9" stroke="#9A9A9A" stroke-width="0.6"/>
+  <rect x="646" y="558" width="26" height="26" fill="#DDEFD9" stroke="#9A9A9A" stroke-width="0.6"/>
+  <rect x="672" y="558" width="26" height="26" fill="#DDEFD9" stroke="#9A9A9A" stroke-width="0.6"/>
+  <rect x="698" y="558" width="26" height="26" fill="#DDEFD9" stroke="#9A9A9A" stroke-width="0.6"/>
+  <rect x="620" y="584" width="26" height="26" fill="#F8D7D9" stroke="#9A9A9A" stroke-width="0.6"/>
+  <rect x="646" y="584" width="26" height="26" fill="#F8D7D9" stroke="#9A9A9A" stroke-width="0.6"/>
+  <rect x="672" y="584" width="26" height="26" fill="#F8D7D9" stroke="#9A9A9A" stroke-width="0.6"/>
+  <rect x="698" y="584" width="26" height="26" fill="#F8D7D9" stroke="#9A9A9A" stroke-width="0.6"/>
+  <rect x="620" y="610" width="26" height="26" fill="#E8DFF5" stroke="#9A9A9A" stroke-width="0.6"/>
+  <rect x="646" y="610" width="26" height="26" fill="#E8DFF5" stroke="#9A9A9A" stroke-width="0.6"/>
+  <rect x="672" y="610" width="26" height="26" fill="#E8DFF5" stroke="#9A9A9A" stroke-width="0.6"/>
+  <rect x="698" y="610" width="26" height="26" fill="#E8DFF5" stroke="#9A9A9A" stroke-width="0.6"/>
+  <rect x="562" y="506" width="26" height="26" fill="#D3EFEC" stroke="#2A9D8F" stroke-width="0.6"/>
+  <rect x="562" y="532" width="26" height="26" fill="#D3EFEC" stroke="#2A9D8F" stroke-width="0.6"/>
+  <rect x="562" y="558" width="26" height="26" fill="#D3EFEC" stroke="#2A9D8F" stroke-width="0.6"/>
+  <rect x="562" y="584" width="26" height="26" fill="#D3EFEC" stroke="#2A9D8F" stroke-width="0.6"/>
+  <rect x="562" y="610" width="26" height="26" fill="#D3EFEC" stroke="#2A9D8F" stroke-width="0.6"/>
+  <text x="554" y="567" class="t" text-anchor="end">v</text>
+  <text x="554" y="583" class="cs" text-anchor="end">v[t]</text>
+  <text x="466" y="778" class="s">v[t]: one scalar per lane</text>
+  <rect x="620" y="680" width="26" height="26" fill="#EADCF0" stroke="#8E5C9E" stroke-width="0.6"/>
+  <rect x="646" y="680" width="26" height="26" fill="#EADCF0" stroke="#8E5C9E" stroke-width="0.6"/>
+  <rect x="672" y="680" width="26" height="26" fill="#EADCF0" stroke="#8E5C9E" stroke-width="0.6"/>
+  <rect x="698" y="680" width="26" height="26" fill="#EADCF0" stroke="#8E5C9E" stroke-width="0.6"/>
+  <text x="732" y="698" class="t">out</text>
+  <line x1="633" y1="510" x2="633" y2="676" stroke="#444444" stroke-width="1.2" marker-end="url(#arrow)"/>
+  <line x1="659" y1="510" x2="659" y2="676" stroke="#444444" stroke-width="1.2" marker-end="url(#arrow)"/>
+  <line x1="685" y1="510" x2="685" y2="676" stroke="#444444" stroke-width="1.2" marker-end="url(#arrow)"/>
+  <line x1="711" y1="510" x2="711" y2="676" stroke="#444444" stroke-width="1.2" marker-end="url(#arrow)"/>
+  <text x="672" y="722" class="s" text-anchor="middle">one per entry</text>
+  <text x="466" y="742" class="cs">out[k] += sum_t (x[t][k] - c) * v[t]   (lanes added up)</text>
+  <text x="466" y="760" class="s">the arrows cross the lanes: four lanes are streamed side by side</text>
+</svg>
