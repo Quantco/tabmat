@@ -86,17 +86,10 @@ class DenseMatrix(MatrixBase):
         terms = np.array(self.term_names)[col].ravel().tolist()
 
         sliced = self._array.__getitem__((row, col))
-        # Indexing with an array copies, and numpy lays the copy out with the
-        # indexed axis first: rows selected from any matrix come out in C
-        # order. The kernels are fastest on contiguous columns, so the result
-        # is put in Fortran order. A slice that is still contiguous stays the
-        # view it is; one that is not is copied, so that the constructor does
-        # not warn about an input the user did not provide.
-        is_view = isinstance(row, slice) and isinstance(col, slice)
-        keep = sliced.flags["F_CONTIGUOUS"] or (
-            is_view and sliced.flags["C_CONTIGUOUS"]
-        )
-        if not keep:
+        # Slicing may yield a non-contiguous view; make it contiguous here so that
+        # the constructor does not warn about an input the user did not provide.
+        # Only copy when needed, to avoid a performance cost.
+        if not (sliced.flags["C_CONTIGUOUS"] or sliced.flags["F_CONTIGUOUS"]):
             sliced = np.asfortranarray(sliced)
         return type(self)(sliced, column_names=colnames, term_names=terms)
 
