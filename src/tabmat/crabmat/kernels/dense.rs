@@ -42,7 +42,7 @@
 //! most once per call.
 //!
 //! The walk ([`Sandwich::walk`]) is the same whichever level the threads
-//! split ([`Split`]), which depends on the shape ([`Sandwich::split`]).
+//! split ([`Split`]), which depends on the shape ([`Split::new`]).
 //! Where there are enough rows, the threads split the blocks of rows of `X`
 //! statically, each walking its share with its own panels into its own
 //! partial `out`, and the partials are summed at the end in worker order
@@ -332,7 +332,7 @@ struct Sandwich<'x, 'a, F> {
 }
 
 /// Which level of the sandwich walk the threads split.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Split {
     /// The blocks of rows of `X`, for a tall and narrow `X`: every worker
     /// takes a static share of them ([`Blocks::part`]) and walks the rest
@@ -343,6 +343,37 @@ enum Split {
     /// panels are packed in parallel and the row blocks of each step, which
     /// own disjoint rows of `out`, are split between the threads.
     OutRows,
+}
+
+impl Split {
+    /// Which level `threads` threads split in a sandwich of `n_rows`
+    /// selected rows and `n_cols` selected columns.
+    ///
+    /// Splitting the rows of `X` needs no coordination inside the walk and
+    /// is the faster of the two wherever it can use the threads; splitting
+    /// the rows of `out` forks and joins three times per step. Measured on
+    /// 12 threads, the rows of `X` were 3.6x faster on `2000 x 100`, 1.6x
+    /// on `4000 x 300` and 1.2x on `8000 x 600`. Two things speak against
+    /// it. Every worker needs its own copy of `out`, so the copies together
+    /// should not be more than twice the part of `X` that is read: with
+    /// more than that the two were level or the rows of `out` ahead (1.15x
+    /// on `4000 x 2000`); up to it the rows of `X` were level on that
+    /// machine and ahead on a Xeon with 16 threads (2.3x on `8000 x 600`,
+    /// 1.2x on `6000 x 1000`). And there must be enough blocks of rows of `X` for
+    /// the threads, compared with what the rows of `out` offer: with two
+    /// blocks the rows of `out` were 2x faster (`1000 x 400`).
+    fn new(n_rows: usize, n_cols: usize, threads: usize) -> Self {
+        let x_blocks = n_rows.div_ceil(X_ROW_BLOCK);
+        let out_blocks = n_cols.div_ceil(OUT_ROW_BLOCK);
+        let workers = x_blocks.min(threads);
+        let copies_fit = workers * n_cols <= 2 * n_rows;
+        let enough_blocks = 2 * x_blocks >= out_blocks.min(threads);
+        if threads == 1 || (copies_fit && enough_blocks) {
+            Split::XRows
+        } else {
+            Split::OutRows
+        }
+    }
 }
 
 /// Packs `n_cols` panel columns of `len` entries into `buf`, column `j`
@@ -361,35 +392,6 @@ fn pack_columns<F: Float>(
 }
 
 impl<F: SimdFloat> Sandwich<'_, '_, F> {
-    /// Which level `threads` threads split.
-    ///
-    /// Splitting the rows of `X` needs no coordination inside the walk and
-    /// is the faster of the two wherever it can use the threads; splitting
-    /// the rows of `out` forks and joins three times per step. Measured on
-    /// 12 threads, the rows of `X` were 3.6x faster on `2000 x 100`, 1.6x
-    /// on `4000 x 300` and 1.2x on `8000 x 600`. Two things speak against
-    /// it. Every worker needs its own copy of `out`, so the copies together
-    /// should not be more than twice the part of `X` that is read: with
-    /// more than that the two were level or the rows of `out` ahead (1.15x
-    /// on `4000 x 2000`); up to it the rows of `X` were level on that
-    /// machine and ahead on a Xeon with 16 threads (2.3x on `8000 x 600`,
-    /// 1.2x on `6000 x 1000`). And there must be enough blocks of rows of `X` for
-    /// the threads, compared with what the rows of `out` offer: with two
-    /// blocks the rows of `out` were 2x faster (`1000 x 400`).
-    fn split(&self, threads: usize) -> Split {
-        let n_rows = self.x_row_blocks.len_indices();
-        let x_blocks = self.x_row_blocks.len();
-        let out_blocks = self.n_cols.div_ceil(OUT_ROW_BLOCK);
-        let workers = x_blocks.min(threads);
-        let copies_fit = workers * self.n_cols <= 2 * n_rows;
-        let enough_blocks = 2 * x_blocks >= out_blocks.min(threads);
-        if threads == 1 || (copies_fit && enough_blocks) {
-            Split::XRows
-        } else {
-            Split::OutRows
-        }
-    }
-
     /// Whether the columns of a row block can be read from `X` in place:
     /// they are contiguous, complete and not centered.
     ///
@@ -514,7 +516,7 @@ pub fn sandwich<F: SimdFloat>(
     // into a partial result, and the partials are added up. With `OutRows`
     // there is one worker over all the rows, and `walk` splits the rows of
     // the result between the threads instead.
-    let split = plan.split(threads);
+    let split = Split::new(n_rows, n_cols, threads);
     let n_workers = match split {
         Split::XRows => plan.x_row_blocks.len().min(threads),
         Split::OutRows => 1,
@@ -703,7 +705,7 @@ impl<F: SimdFloat> LaneBlock<'_, '_, '_, F> {
 
 /// Which way a product is cut into blocks, and with them split between the
 /// threads.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum BlockAxis {
     /// Blocks of lanes, each read whole.
     Lanes,
@@ -1033,18 +1035,22 @@ mod tests {
         center: Option<&[f64]>,
     ) -> Vec<f64> {
         let m = cols.len();
-        let mut out = vec![0.0; m * m];
         let mu = |j: usize| center.map_or(0.0, |c| c[j]);
-        for (ci, &i) in cols.iter().enumerate() {
-            for (cj, &j) in cols.iter().enumerate() {
-                let mut sum = 0.0;
-                for &k in rows {
-                    let k = k as usize;
-                    sum += d[k]
-                        * (x[[k, i as usize]] - mu(i as usize))
-                        * (x[[k, j as usize]] - mu(j as usize));
-                }
-                out[ci * m + cj] = sum;
+        // The selected rows of the centered columns, gathered once.
+        let columns: Vec<Vec<f64>> = cols
+            .iter()
+            .map(|&j| {
+                let j = j as usize;
+                rows.iter().map(|&k| x[[k as usize, j]] - mu(j)).collect()
+            })
+            .collect();
+        let d: Vec<f64> = rows.iter().map(|&k| d[k as usize]).collect();
+        let mut out = vec![0.0; m * m];
+        for i in 0..m {
+            for j in 0..=i {
+                let terms = columns[i].iter().zip(&columns[j]).zip(&d);
+                let sum = terms.map(|((&a, &b), &d)| d * a * b).sum();
+                (out[i * m + j], out[j * m + i]) = (sum, sum);
             }
         }
         out
@@ -1261,6 +1267,261 @@ mod tests {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn split_pins_the_documented_shapes() {
+        use Split::{OutRows, XRows};
+        // (selected rows, selected columns, threads, split)
+        let table = [
+            (2000, 100, 12, XRows),
+            (4000, 300, 12, XRows),
+            (8000, 600, 12, XRows),
+            (6000, 1000, 16, XRows),
+            (80_000, 7, 8, XRows),
+            // the copies of `out` would be more than twice the rows read
+            (4000, 2000, 12, OutRows),
+            (45, 531, 8, OutRows),
+            // two blocks of rows of `X` against more blocks of rows of `out`
+            (1000, 400, 12, OutRows),
+            (1000, 400, 8, OutRows),
+            (1000, 400, 3, XRows),
+            // one thread
+            (4000, 2000, 1, XRows),
+            (45, 531, 1, XRows),
+        ];
+        for (n, m, threads, split) in table {
+            assert_eq!(
+                Split::new(n, m, threads),
+                split,
+                "{n} x {m} on {threads} threads"
+            );
+        }
+    }
+
+    #[test]
+    fn block_axis_pins_the_documented_shapes() {
+        use BlockAxis::{Entries, Lanes};
+        use Reduce::{AcrossLanes, AlongLanes};
+        // (reduction, lanes, entries per lane, threads, axis)
+        let table = [
+            // adding lanes up: the entries from two blocks of them on, unless
+            // there are more than 32 times as many groups of four lanes
+            (AcrossLanes, 12, 45_000, 16, Entries),
+            (AcrossLanes, 100, 50_000, 16, Entries),
+            (AcrossLanes, 500, 10_000, 16, Lanes),
+            (AcrossLanes, 1000, 4096, 12, Lanes),
+            // dot products: the lanes, unless there are more than twice as
+            // many blocks of entries as groups of lanes
+            (AlongLanes, 10, 40_000, 12, Entries),
+            (AlongLanes, 16, 200_000, 12, Entries),
+            (AlongLanes, 40, 1_000_000, 12, Entries),
+            (AlongLanes, 48, 8000, 12, Lanes),
+            (AlongLanes, 400, 100_000, 12, Lanes),
+            // one thread: blocks of entries wherever a lane has a whole one
+            (AlongLanes, 400, 4096, 1, Entries),
+            (AcrossLanes, 400, 4095, 1, Lanes),
+            (AcrossLanes, 3, 1_000_000, 1, Entries),
+        ];
+        for (reduce, lanes, entries, threads, axis) in table {
+            assert_eq!(
+                BlockAxis::new(reduce, lanes, entries, threads),
+                axis,
+                "{lanes} lanes of {entries} on {threads} threads"
+            );
+        }
+    }
+
+    /// The element types the kernels are tested in, with the conversions a
+    /// test needs to compare them with an `f64` reference.
+    trait TestFloat: SimdFloat {
+        fn of(v: f64) -> Self;
+        fn to(self) -> f64;
+        /// The relative tolerance of a product against the reference.
+        const TOL: f64;
+    }
+
+    impl TestFloat for f64 {
+        fn of(v: f64) -> Self {
+            v
+        }
+        fn to(self) -> f64 {
+            self
+        }
+        const TOL: f64 = 1e-11;
+    }
+
+    impl TestFloat for f32 {
+        fn of(v: f64) -> Self {
+            v as f32
+        }
+        fn to(self) -> f64 {
+            self as f64
+        }
+        const TOL: f64 = 1e-4;
+    }
+
+    fn convert<F: TestFloat>(v: &[f64]) -> Vec<F> {
+        v.iter().map(|&v| F::of(v)).collect()
+    }
+
+    fn widen<F: TestFloat>(v: &[F]) -> Vec<f64> {
+        v.iter().map(|&v| v.to()).collect()
+    }
+
+    /// `k` distinct columns of `0..m` out of order (7 and `m` are coprime).
+    fn shuffled_cols(m: usize, k: usize) -> Vec<i32> {
+        assert!(!m.is_multiple_of(7));
+        (0..k).map(|j| (j * 7 % m) as i32).collect()
+    }
+
+    /// Runs the parallel sandwich of every case in `F` against the reference.
+    fn check_parallel_sandwiches<F: TestFloat>() {
+        let threads = 8;
+        let mut rng = Rng::new(15);
+        // (rows, columns, every `k`-th row or all, the number of columns
+        // selected or all, the split the case is meant to reach)
+        let cases = [
+            // the rows of `X`, twenty blocks of them, with row and column
+            // subsets
+            (20_000, 40, Some(2), Some(24), Split::XRows),
+            // the rows of `out` with two blocks of rows of `X`
+            (600, 136, None, None, Split::OutRows),
+            // the same with row and column subsets
+            (1050, 300, Some(2), Some(130), Split::OutRows),
+        ];
+        for (n, m, row_step, n_cols, split) in cases {
+            let rows: Option<Vec<i32>> = row_step.map(|k| (1..n as i32).step_by(k).collect());
+            let cols = n_cols.map(|k| shuffled_cols(m, k));
+            let (n_rows, n_sel) = (
+                rows.as_ref().map_or(n, Vec::len),
+                cols.as_ref().map_or(m, Vec::len),
+            );
+            assert!(n_rows * n_sel * (n_sel + 1) / 2 > PARALLEL_MIN_TERMS);
+            assert_eq!(Split::new(n_rows, n_sel, threads), split, "{n} x {m}");
+            let data = Array2::from_shape_vec((n, m), rng.values(n * m, 5.0)).unwrap();
+            let data = data.mapv(|v| F::of(v));
+            let wide = data.mapv(|v| v.to());
+            let d = convert::<F>(&rng.values(n, 1.5));
+            let center: Vec<F> = (0..m)
+                .map(|j| F::of(wide.column(j).mean().unwrap()))
+                .collect();
+            let all_rows: Vec<i32> = (0..n as i32).collect();
+            let all_cols: Vec<i32> = (0..m as i32).collect();
+            for center in [None, Some(&center[..])] {
+                let expected = reference_sandwich(
+                    wide.view(),
+                    &widen(&d),
+                    rows.as_deref().unwrap_or(&all_rows),
+                    cols.as_deref().unwrap_or(&all_cols),
+                    center.map(|c| widen(c)).as_deref(),
+                );
+                let f = data.t().as_standard_layout().t().to_owned();
+                for x in [data.view(), f.view()] {
+                    let op = Centered { x, center };
+                    let rows = Selection::ordered(rows.as_deref());
+                    let cols = Selection::ordered(cols.as_deref());
+                    let out = with_threads(threads, || sandwich(op, &d, rows, cols).unwrap());
+                    let out = widen(&out.into_raw_vec_and_offset().0);
+                    assert_close(&out, &expected, F::TOL, &format!("sandwich {n}x{m}"));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn parallel_sandwiches_match_reference() {
+        check_parallel_sandwiches::<f64>();
+        check_parallel_sandwiches::<f32>();
+    }
+
+    /// Runs the parallel products of every case in `F` against the reference.
+    fn check_parallel_products<F: TestFloat>() {
+        let threads = 8;
+        let mut rng = Rng::new(16);
+        // (rows, columns, columns selected): tall products cut into blocks of
+        // entries in Fortran order and of lanes in C order, wide ones into
+        // blocks of lanes; every other row is selected
+        for (n, m, n_cols) in [(300_000, 8, 7), (3000, 1000, 700)] {
+            let rows: Vec<i32> = (1..n as i32).step_by(2).collect();
+            let cols = shuffled_cols(m, n_cols);
+            assert!(rows.len() * cols.len() > PARALLEL_MIN_WORK);
+            let data = Array2::from_shape_vec((n, m), rng.values(n * m, 5.0)).unwrap();
+            let data = data.mapv(|v| F::of(v));
+            let wide = data.mapv(|v| v.to());
+            let v_rows = convert::<F>(&rng.values(n, 0.0));
+            let v_cols = convert::<F>(&rng.values(m, 0.0));
+            let center: Vec<F> = (0..m)
+                .map(|j| F::of(wide.column(j).mean().unwrap()))
+                .collect();
+            for (rows, cols) in [(None, None), (Some(&rows[..]), Some(&cols[..]))] {
+                for center in [None, Some(&center[..])] {
+                    let wide_center = center.map(|c| widen(c));
+                    let wide_center = wide_center.as_deref();
+                    let exp_m =
+                        reference_matvec(wide.view(), &widen(&v_cols), rows, cols, wide_center);
+                    let exp_r =
+                        reference_rmatvec(wide.view(), &widen(&v_rows), rows, cols, wide_center);
+                    let f = data.t().as_standard_layout().t().to_owned();
+                    for (name, x) in [("C", data.view()), ("F", f.view())] {
+                        let op = Centered { x, center };
+                        let (sel_rows, sel_cols) =
+                            (Selection::ordered(rows), Selection::ordered(cols));
+                        let (mut out_m, mut out_r) = (vec![F::of(1.0); n], vec![F::of(1.0); m]);
+                        with_threads(threads, || {
+                            matvec(op, &v_cols, sel_rows, sel_cols, &mut out_m).unwrap();
+                            transpose_matvec(op, &v_rows, sel_rows, sel_cols, &mut out_r).unwrap();
+                        });
+                        let what = format!("{name} {n}x{m} subsets={}", rows.is_some());
+                        let added_m = added(&widen(&out_m), rows, &exp_m);
+                        let added_r = added(&widen(&out_r), cols, &exp_r);
+                        assert_close(&added_m, &exp_m, F::TOL, &format!("matvec {what}"));
+                        assert_close(
+                            &added_r,
+                            &exp_r,
+                            F::TOL,
+                            &format!("transpose_matvec {what}"),
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn parallel_products_match_reference() {
+        check_parallel_products::<f64>();
+        check_parallel_products::<f32>();
+    }
+
+    /// A C-ordered `float32` `transpose_matvec` adds a million rows into
+    /// each entry: summed in two levels (the lanes of a block, then the
+    /// blocks) it stays within a few float32 roundings of the exact sum,
+    /// where one accumulator per entry drifts by about 2e-4.
+    #[test]
+    fn float32_sum_across_many_lanes_is_accurate() {
+        let (n, m) = (1_000_000, 3);
+        let mut rng = Rng::new(17);
+        let data: Vec<f32> = (0..n * m).map(|_| rng.uniform() as f32).collect();
+        let v: Vec<f32> = (0..n).map(|_| rng.uniform() as f32).collect();
+        let x = ArrayView2::from_shape((n, m), &data[..]).unwrap();
+        let exact: Vec<f64> = (0..m)
+            .map(|j| (0..n).map(|i| data[i * m + j] as f64 * v[i] as f64).sum())
+            .collect();
+        for threads in [1, 8] {
+            let mut out = vec![0f32; m];
+            with_threads(threads, || {
+                let op = Centered { x, center: None };
+                transpose_matvec(op, &v, Selection::All, Selection::All, &mut out).unwrap()
+            });
+            for (j, (&o, &e)) in out.iter().zip(&exact).enumerate() {
+                let error = (o as f64 - e).abs() / e;
+                assert!(
+                    error < 1e-5,
+                    "column {j} on {threads} threads: relative error {error:e}"
+                );
             }
         }
     }
