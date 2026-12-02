@@ -63,8 +63,8 @@
 //!
 //! # The matrix-vector products
 //!
-//! [`matvec`], [`transpose_matvec`] and the weighted sums of squares take
-//! `rows` and `cols` as `None` for "all of them". They are one walk over
+//! [`matvec`], [`transpose_matvec`] and the weighted sums of squares are one
+//! walk over
 //! the *lanes* of `X`, its contiguous direction (the columns for Fortran
 //! order, the rows for C order), with two kernels ([`Product`]): a dot
 //! product along every lane, or the sum of the lanes across them, four lanes
@@ -89,9 +89,9 @@ use pulp::{Arch, Simd, WithSimd};
 use rayon::prelude::*;
 
 use super::{
-    axpy_lanes, axpy_lanes_at, check_indices, dot_lanes, dot_lanes_at, for_each,
-    mirror_lower_triangle, partial_sums, unzip, Blocks, Center, Centered, Float, IndexBlock,
-    IndexError, SimdFloat,
+    axpy_lanes, axpy_lanes_at, dot_lanes, dot_lanes_at, for_each, mirror_lower_triangle,
+    partial_sums, unzip, Blocks, Center, Centered, Float, IndexBlock, IndexError, Selection,
+    SimdFloat,
 };
 
 // ---------------------------------------------------------------------------
@@ -264,8 +264,9 @@ impl<F: SimdFloat> WithSimd for DenseBase<'_, F> {
 struct Sandwich<'x, 'a, F> {
     x: Centered<'x, F>,
     d: &'a [F],
-    rows: Option<&'a [i32]>,
-    cols: &'a [i32],
+    rows: Selection<'a>,
+    cols: Selection<'a>,
+    n_cols: usize,
     x_rows: Blocks,
     out_cols: Blocks,
 }
@@ -284,21 +285,18 @@ enum Split {
     OutRows,
 }
 
-/// Packs one run of `len` entries per item into `buf` with `pack`, in
-/// parallel if asked, and returns the runs.
-fn pack_runs<'b, F: Float, T: Sync>(
-    buf: &'b mut [F],
+/// Packs `n_runs` runs of `len` entries into `buf`, run `j` with
+/// `pack(j, run)`, in parallel if asked, and returns the runs.
+fn pack_runs<F: Float>(
+    buf: &mut [F],
     len: usize,
-    items: &[T],
+    n_runs: usize,
     parallel: bool,
-    pack: impl Fn(&T, &mut [F]) + Sync + Send,
-) -> Vec<&'b [F]> {
-    let buf = &mut buf[..items.len() * len];
-    for_each(
-        buf.par_chunks_mut(len).zip(items),
-        parallel,
-        |(run, item)| pack(item, run),
-    );
+    pack: impl Fn(usize, &mut [F]) + Sync + Send,
+) -> Vec<&[F]> {
+    let buf = &mut buf[..n_runs * len];
+    let runs = buf.par_chunks_mut(len).enumerate();
+    for_each(runs, parallel, |(j, run)| pack(j, run));
     buf.chunks(len).collect()
 }
 
@@ -307,13 +305,13 @@ impl<F: SimdFloat> Sandwich<'_, '_, F> {
     /// `KSTEP` is a multiple of `THRESH1D`, so they are the global
     /// `THRESH1D`-blocks of the rows of `out` from `cj.start` on.
     fn out_rows(&self, cj: &Range<usize>) -> Blocks {
-        Blocks::new(cj.start..self.cols.len(), THRESH1D)
+        Blocks::new(cj.start..self.n_cols, THRESH1D)
     }
 
     /// Whether the columns of a row block can be read from `X` in place:
     /// they are contiguous, complete and not centered.
     fn reads_x_in_place(&self) -> bool {
-        self.rows.is_none() && self.x.center.is_none() && self.x.col_contiguous()
+        matches!(self.rows, Selection::All) && self.x.center.is_none() && self.x.col_contiguous()
     }
 
     /// The walk of the sandwich over the `Rk` blocks `x_rows` (all of them,
@@ -328,28 +326,29 @@ impl<F: SimdFloat> Sandwich<'_, '_, F> {
     /// ([`DenseBase`]). An entry of `out` gets its `Rk` contributions in
     /// order, whatever the split.
     fn walk(&self, arch: Arch, x_rows: Blocks, split: Split, mut out: ArrayViewMut2<'_, F>) {
-        let Self { x, d, cols, .. } = *self;
+        let Self { x, d, n_cols, .. } = *self;
+        let cols = IndexBlock::new(self.cols, 0..n_cols);
         let parallel = split == Split::OutRows;
         let in_place = self.reads_x_in_place();
         let klen = x_rows.step().min(x_rows.len_indices());
-        let mut l_buf = vec![F::default(); if in_place { 0 } else { cols.len() * klen }];
-        let mut r_buf = vec![F::default(); self.out_cols.step().min(cols.len()) * klen];
+        let mut l_buf = vec![F::default(); if in_place { 0 } else { n_cols * klen }];
+        let mut r_buf = vec![F::default(); self.out_cols.step().min(n_cols) * klen];
         let mut d_buf = Vec::new();
         for rk in x_rows.iter() {
             let klen = rk.len();
             let rows = IndexBlock::new(self.rows, rk.clone());
             let l: Vec<&[F]> = if in_place {
-                let column = |&j: &i32| &x.column_slice(j as usize)[rk.clone()];
-                cols.iter().map(column).collect()
+                let column = |j: usize| &x.column_slice(cols.get(j))[rk.clone()];
+                (0..n_cols).map(column).collect()
             } else {
-                pack_runs(&mut l_buf, klen, cols, parallel, |&j, run| {
-                    x.pack_column(j as usize, &rows, run)
+                pack_runs(&mut l_buf, klen, n_cols, parallel, |j, run| {
+                    x.pack_column(cols.get(j), &rows, run)
                 })
             };
             let d = rows.values(d, &mut d_buf);
             for cj in self.out_cols.iter() {
-                let r = pack_runs(&mut r_buf, klen, &l[cj.clone()], parallel, |l, run| {
-                    for ((r, &l), &d) in run.iter_mut().zip(*l).zip(d) {
+                let r = pack_runs(&mut r_buf, klen, cj.len(), parallel, |j, run| {
+                    for ((r, &l), &d) in run.iter_mut().zip(l[cj.start + j]).zip(d) {
                         *r = d * l;
                     }
                 });
@@ -373,18 +372,18 @@ impl<F: SimdFloat> Sandwich<'_, '_, F> {
 
 /// `out[cols, cols] = (X - center)[rows, cols].T @ diag(d[rows]) @ (X - center)[rows, cols]`.
 /// `out` is `out_m x out_m`, row-major and zeroed; `d` has an entry per row
-/// of `X`. `rows` is `None` for all rows; an index outside `X` is an error.
+/// of `X`. An index outside `X` is an error.
 pub fn sandwich<F: SimdFloat>(
     x: Centered<'_, F>,
     d: &[F],
-    rows: Option<&[i32]>,
-    cols: &[i32],
+    rows: Selection<'_>,
+    cols: Selection<'_>,
     out: &mut [F],
 ) -> Result<(), IndexError> {
     assert_eq!(d.len(), x.nrows(), "d has an entry per row of X");
-    check_selection(rows, x.nrows(), "row")?;
-    check_indices(cols, x.ncols(), "column")?;
-    let (in_n, out_m) = (rows.map_or(x.nrows(), |r| r.len()), cols.len());
+    rows.check(x.nrows(), "row")?;
+    cols.check(x.ncols(), "column")?;
+    let (in_n, out_m) = (rows.len(x.nrows()), cols.len(x.ncols()));
     if in_n == 0 || out_m == 0 {
         return Ok(());
     }
@@ -393,6 +392,7 @@ pub fn sandwich<F: SimdFloat>(
         d,
         rows,
         cols,
+        n_cols: out_m,
         x_rows: Blocks::new(0..in_n, KSTEP),
         out_cols: Blocks::new(0..out_m, KSTEP),
     };
@@ -409,15 +409,6 @@ pub fn sandwich<F: SimdFloat>(
     });
     mirror_lower_triangle(ArrayViewMut2::from_shape((out_m, out_m), out).expect("out is square"));
     Ok(())
-}
-
-/// Checks a row or column selection against the length of its axis.
-fn check_selection(
-    selection: Option<&[i32]>,
-    len: usize,
-    what: &'static str,
-) -> Result<(), IndexError> {
-    selection.map_or(Ok(()), |indices| check_indices(indices, len, what))
 }
 
 // ---------------------------------------------------------------------------
@@ -657,8 +648,8 @@ struct Product<'x, 'a, F> {
     v: &'a [F],
     /// The selected lanes and the selected entries of each (`None` for
     /// all), and how many they are.
-    lanes: Option<&'a [i32]>,
-    entries: Option<&'a [i32]>,
+    lanes: Selection<'a>,
+    entries: Selection<'a>,
     n_lanes: usize,
     n_entries: usize,
     /// The blocks, of the selected lanes or of the selected entries.
@@ -669,15 +660,9 @@ struct Product<'x, 'a, F> {
 }
 
 impl<'x, 'a, F: SimdFloat> Product<'x, 'a, F> {
-    fn new(
-        x: Centered<'x, F>,
-        v: &'a [F],
-        rows: Option<&'a [i32]>,
-        cols: Option<&'a [i32]>,
-    ) -> Self {
+    fn new(x: Centered<'x, F>, v: &'a [F], rows: Selection<'a>, cols: Selection<'a>) -> Self {
         let lanes_are_columns = x.col_contiguous();
-        let n_rows = rows.map_or(x.nrows(), |r| r.len());
-        let n_cols = cols.map_or(x.ncols(), |c| c.len());
+        let (n_rows, n_cols) = (rows.len(x.nrows()), cols.len(x.ncols()));
         let (a, lanes, entries, n_lanes, n_entries) = if lanes_are_columns {
             (x.x, cols, rows, n_cols, n_rows)
         } else {
@@ -765,36 +750,36 @@ impl<'x, 'a, F: SimdFloat> Product<'x, 'a, F> {
 }
 
 /// `out = (X - center)[rows, cols] @ v[cols]`; `out` has one zeroed entry
-/// per selected row, `v` an entry per column of `X`. `None` selects all
-/// rows or columns; an index outside `X` is an error.
+/// per selected row, `v` an entry per column of `X`. An index outside `X` is
+/// an error.
 pub fn matvec<F: SimdFloat>(
     x: Centered<'_, F>,
     v: &[F],
-    rows: Option<&[i32]>,
-    cols: Option<&[i32]>,
+    rows: Selection<'_>,
+    cols: Selection<'_>,
     out: &mut [F],
 ) -> Result<(), IndexError> {
     assert_eq!(v.len(), x.ncols(), "v has an entry per column of X");
-    check_selection(rows, x.nrows(), "row")?;
-    check_selection(cols, x.ncols(), "column")?;
+    rows.check(x.nrows(), "row")?;
+    cols.check(x.ncols(), "column")?;
     let product = Product::new(x, v, rows, cols);
     product.run::<false>(!product.lanes_are_columns, out);
     Ok(())
 }
 
 /// `out = (X - center)[rows, cols].T @ v[rows]`; `out` has one zeroed entry
-/// per selected column, `v` an entry per row of `X`. `None` selects all
-/// rows or columns; an index outside `X` is an error.
+/// per selected column, `v` an entry per row of `X`. An index outside `X`
+/// is an error.
 pub fn transpose_matvec<F: SimdFloat>(
     x: Centered<'_, F>,
     v: &[F],
-    rows: Option<&[i32]>,
-    cols: Option<&[i32]>,
+    rows: Selection<'_>,
+    cols: Selection<'_>,
     out: &mut [F],
 ) -> Result<(), IndexError> {
     assert_eq!(v.len(), x.nrows(), "v has an entry per row of X");
-    check_selection(rows, x.nrows(), "row")?;
-    check_selection(cols, x.ncols(), "column")?;
+    rows.check(x.nrows(), "row")?;
+    cols.check(x.ncols(), "column")?;
     let product = Product::new(x, v, rows, cols);
     product.run::<false>(product.lanes_are_columns, out);
     Ok(())
@@ -814,7 +799,7 @@ pub fn transpose_square_dot_weights<F: SimdFloat>(
         x.nrows(),
         "weights has an entry per row of X"
     );
-    let product = Product::new(x, weights, None, None);
+    let product = Product::new(x, weights, Selection::All, Selection::All);
     product.run::<true>(product.lanes_are_columns, out)
 }
 
@@ -939,7 +924,14 @@ mod tests {
                             for _ in 0..2 {
                                 let mut out = vec![0.0; cols.len() * cols.len()];
                                 with_threads(threads, || {
-                                    sandwich(op, &d, rows, cols, &mut out).unwrap()
+                                    sandwich(
+                                        op,
+                                        &d,
+                                        rows.into(),
+                                        Selection::new(Some(cols), m),
+                                        &mut out,
+                                    )
+                                    .unwrap()
                                 });
                                 assert_close(
                                     &out,
@@ -991,9 +983,16 @@ mod tests {
                                     let mut out_m = vec![0.0; exp_m.len()];
                                     let mut out_r = vec![0.0; exp_r.len()];
                                     with_threads(threads, || {
-                                        matvec(op, &v_cols, rows, cols, &mut out_m).unwrap();
-                                        transpose_matvec(op, &v_rows, rows, cols, &mut out_r)
+                                        matvec(op, &v_cols, rows.into(), cols.into(), &mut out_m)
                                             .unwrap();
+                                        transpose_matvec(
+                                            op,
+                                            &v_rows,
+                                            rows.into(),
+                                            cols.into(),
+                                            &mut out_r,
+                                        )
+                                        .unwrap();
                                     });
                                     assert_close(&out_m, &exp_m, 1e-12, &format!("matvec {what}"));
                                     assert_close(&out_r, &exp_r, 1e-12, &format!("rmatvec {what}"));

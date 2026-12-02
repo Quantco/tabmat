@@ -534,6 +534,32 @@ impl<'a> Selection<'a> {
             _ => Selection::All,
         }
     }
+
+    /// The number of selected entries of an axis of `axis_len` entries.
+    pub fn len(self, axis_len: usize) -> usize {
+        match self {
+            Selection::All => axis_len,
+            Selection::Subset(idx) => idx.len(),
+        }
+    }
+
+    /// Checks that the selection only lists entries of an axis of
+    /// `axis_len` entries; `what` names the axis in the error.
+    pub fn check(self, axis_len: usize, what: &'static str) -> Result<(), IndexError> {
+        match self {
+            Selection::All => Ok(()),
+            Selection::Subset(idx) => check_indices(idx, axis_len, what),
+        }
+    }
+}
+
+/// The selection of exactly the listed entries in their order, for an axis
+/// along which the order of the result matters: an index array that lists
+/// every entry may still permute them.
+impl<'a> From<Option<&'a [i32]>> for Selection<'a> {
+    fn from(subset: Option<&'a [i32]>) -> Self {
+        subset.map_or(Selection::All, Selection::Subset)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -629,12 +655,11 @@ pub enum IndexBlock<'a> {
 }
 
 impl<'a> IndexBlock<'a> {
-    /// The indices at the positions `block` of the selection `selection`
-    /// (`None` selects every index, in order).
-    pub fn new(selection: Option<&'a [i32]>, block: Range<usize>) -> Self {
+    /// The indices at the positions `block` of `selection`.
+    pub fn new(selection: Selection<'a>, block: Range<usize>) -> Self {
         match selection {
-            None => IndexBlock::Range(block),
-            Some(selection) => IndexBlock::Selected(&selection[block]),
+            Selection::All => IndexBlock::Range(block),
+            Selection::Subset(selection) => IndexBlock::Selected(&selection[block]),
         }
     }
 
@@ -1177,8 +1202,8 @@ mod tests {
         let c_order = ArrayView2::from_shape((4, 3), &data).unwrap();
         let f_order = c_order.t().as_standard_layout().into_owned();
         let center = [1.0, 2.0, 3.0];
-        let selected = IndexBlock::new(Some(&[3, 2, 0]), 1..3);
-        let range = IndexBlock::new(None, 1..3);
+        let selected = IndexBlock::new(Selection::Subset(&[3, 2, 0]), 1..3);
+        let range = IndexBlock::new(Selection::All, 1..3);
         assert_eq!(
             (selected.len(), selected.get(0), selected.get(1)),
             (2, 2, 0)
@@ -1195,7 +1220,7 @@ mod tests {
             op.pack_column(2, &range, &mut dst);
             assert_eq!(dst, [5.0 - 3.0, 8.0 - 3.0]);
             let plain = Centered { x, center: None };
-            plain.pack_column(2, &IndexBlock::new(None, 2..4), &mut dst);
+            plain.pack_column(2, &IndexBlock::new(Selection::All, 2..4), &mut dst);
             assert_eq!(dst, [8.0, 11.0]);
             assert_eq!(plain.center_of(2), 0.0);
         }
