@@ -1200,6 +1200,69 @@ mod tests {
         Arch::new().dispatch(Check);
     }
 
+    /// Checks that the lane kernels give every lane the same bits whether
+    /// it is taken with three others or alone.
+    fn check_grouping<S: Simd, C: Center<f64>, const SQUARE: bool>(
+        simd: S,
+        x: [&[f64]; 4],
+        c: [C; 4],
+        a: [f64; 4],
+        w: &[f64],
+    ) {
+        let one = |t: usize| ([x[t]], [c[t]], [a[t]]);
+        let dots = dot_lanes::<S, f64, C, 4, SQUARE>(simd, x, c, w);
+        let dots_at = dot_lanes_at::<f64, C, 4, SQUARE>(x.map(ArrayView1::from), 0..w.len(), c, w);
+        let mut y = w.to_vec();
+        axpy_lanes::<S, f64, C, 4, SQUARE>(simd, x, c, a, &mut y);
+        let mut y_at = w.to_vec();
+        axpy_lanes_at::<f64, C, 4, SQUARE>(x.map(ArrayView1::from), 0..w.len(), c, a, &mut y_at);
+        let (mut y1, mut y1_at) = (w.to_vec(), w.to_vec());
+        for t in 0..4 {
+            let (x1, c1, a1) = one(t);
+            assert_eq!(
+                dot_lanes::<S, f64, C, 1, SQUARE>(simd, x1, c1, w)[0],
+                dots[t]
+            );
+            let x1_at = x1.map(ArrayView1::from);
+            let dot_at = dot_lanes_at::<f64, C, 1, SQUARE>(x1_at, 0..w.len(), c1, w);
+            assert_eq!(dot_at[0], dots_at[t]);
+            axpy_lanes::<S, f64, C, 1, SQUARE>(simd, x1, c1, a1, &mut y1);
+            axpy_lanes_at::<f64, C, 1, SQUARE>(x1_at, 0..w.len(), c1, a1, &mut y1_at);
+        }
+        assert_eq!(y1, y, "axpy of {} entries", w.len());
+        assert_eq!(y1_at, y_at, "indexed axpy of {} entries", w.len());
+    }
+
+    /// Lanes are grouped in fours only for speed: a lane gets the same
+    /// arithmetic in a group as alone, and an axpy adds the lanes to an
+    /// entry in the same order, so the grouping does not change results.
+    #[test]
+    fn lane_grouping_does_not_change_results() {
+        use pulp::Arch;
+        struct Check;
+        impl pulp::WithSimd for Check {
+            type Output = ();
+            #[inline(always)]
+            fn with_simd<S: Simd>(self, simd: S) {
+                for n in [37usize, 32, 6, 1, 0] {
+                    let lane = |t: usize| (0..n).map(move |k| ((k * (t + 3)) % 11) as f64 * 0.37);
+                    let x: [Vec<f64>; 4] = std::array::from_fn(|t| lane(t).collect());
+                    let xs: [&[f64]; 4] = std::array::from_fn(|t| &x[t][..]);
+                    let w: Vec<f64> = (0..n).map(|k| (k % 7) as f64 * 0.31 - 1.1).collect();
+                    let per_entry: Vec<f64> = (0..n).map(|k| (k % 3) as f64 * 0.7).collect();
+                    let per_lane = [1.3, 0.0, 2.1, 3.7];
+                    let a = [1.1, 2.3, 3.7, 4.9];
+                    check_grouping::<S, _, false>(simd, xs, per_lane, a, &w);
+                    check_grouping::<S, _, true>(simd, xs, per_lane, a, &w);
+                    check_grouping::<S, _, false>(simd, xs, [&per_entry[..]; 4], a, &w);
+                    check_grouping::<S, _, true>(simd, xs, [&per_entry[..]; 4], a, &w);
+                    check_grouping::<S, _, false>(simd, xs, [(); 4], a, &w);
+                }
+            }
+        }
+        Arch::new().dispatch(Check);
+    }
+
     #[test]
     fn blocks_cover_the_range_and_split_into_shares() {
         let plan = Blocks::new(3..20, 5);

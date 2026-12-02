@@ -188,10 +188,11 @@ def dense_rmatvec(X, v, rows=None, cols=None, center=None):
     return _dense_product(dense.transpose_matvec, X, v, rows, cols, center)
 
 
-# (5000, 30) runs in parallel and the others serially; widths 9 and 3 also
-# exercise the scalar remainders of the vectorized loops. None selects all rows
-# or columns, which the kernels vectorize along.
-@pytest.mark.parametrize("shape", [(5000, 30), (1200, 9), (7, 3)])
+# (120000, 40) runs in parallel with every restriction (more than a million
+# selected entries) and the others serially; widths 9 and 3 also exercise the
+# scalar remainders of the vectorized loops. None selects all rows or columns,
+# which the kernels vectorize along.
+@pytest.mark.parametrize("shape", [(120000, 40), (1200, 9), (7, 3)])
 @pytest.mark.parametrize("order", ["C", "F"])
 @pytest.mark.parametrize("dtype", [np.float64, np.float32])
 @pytest.mark.parametrize("restrict", ["none", "rows", "cols", "both"])
