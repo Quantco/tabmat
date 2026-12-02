@@ -148,6 +148,29 @@ pub fn vector<'py, F: PyFloat>(
     Ok(vector)
 }
 
+/// Extracts the argument `what` as a vector of `len` entries that already
+/// has the element type `F` of the call. Unlike [`vector`] it converts
+/// nothing: this is for the vector a product is taken with, which must not
+/// lose precision on the way in without the caller knowing.
+pub fn exact_vector<'py, F: PyFloat>(
+    arg: &Bound<'py, PyAny>,
+    len: usize,
+    what: &str,
+) -> PyResult<PyReadonlyArray1<'py, F>> {
+    let vector = arg.extract::<PyReadonlyArray1<'py, F>>().map_err(|_| {
+        PyTypeError::new_err(format!(
+            "{what} must be a 1d numpy array of the dtype of the matrix"
+        ))
+    })?;
+    if vector.len() != len {
+        return Err(PyValueError::new_err(format!(
+            "{what} must have length {len}, got {}.",
+            vector.len()
+        )));
+    }
+    Ok(vector)
+}
+
 impl From<IndexError> for PyErr {
     fn from(e: IndexError) -> PyErr {
         PyIndexError::new_err(format!(

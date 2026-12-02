@@ -271,16 +271,21 @@ class DenseMatrix(MatrixBase):
                 out += X.dot(vec)
             return out
 
-        if center is not None and vec.dtype != self.dtype:
-            # The kernels need matching dtypes, so expand the centered product
-            # instead. This can cancel if the center is large.
+        # The kernels compute in the dtype of the matrix and take a vector of
+        # that dtype. Any other vector goes through numpy, which promotes as
+        # the unrestricted product above does.
+        same_dtype = vec.dtype == self.dtype
+        one_vector = vec.ndim == 1 or vec.shape[1] == 1
+        if center is not None and not same_dtype:
+            # Expand the centered product instead. This can cancel if the
+            # center is large.
             res = self._matvec_helper(vec, rows, cols, None, transpose)
             all_rows, all_cols = setup_restrictions(self.shape, rows, cols)
             if transpose:
                 res -= np.multiply.outer(center[all_cols], vec[all_rows].sum(axis=0))
             else:
                 res -= center[all_cols] @ vec[all_cols]
-        else:
+        elif same_dtype and (one_vector or center is not None):
             # The kernels vectorize along rows or columns that are not restricted.
             kernel_rows = None if unrestricted_rows else rows
             kernel_cols = None if unrestricted_cols else cols
@@ -296,26 +301,25 @@ class DenseMatrix(MatrixBase):
                 v = prepare_vector(v)
                 fast_fnc(self._array, v, into, kernel_rows, kernel_cols, center=center)
 
-            if vec.ndim == 1 or vec.shape[1] == 1 or center is not None:
-                axis_len = self.shape[1] if transpose else self.shape[0]
-                shape = (axis_len, *vec.shape[1:])
-                in_place = (
-                    out is not None and out.dtype == self.dtype and out.shape == shape
-                )
-                full = out if in_place else np.zeros(shape, self.dtype, order="F")
-                if vec.ndim == 1:
-                    kernel(vec, full)
-                else:
-                    for k in range(vec.shape[1]):
-                        kernel(vec[:, k], full[:, k])
-                if out is not None:
-                    if not in_place:
-                        out += full
-                    return out
-                # Without ``out``, the result has the selected entries only.
-                selected = kernel_cols if transpose else kernel_rows
-                return full if selected is None else full[selected]
-
+            axis_len = self.shape[1] if transpose else self.shape[0]
+            shape = (axis_len, *vec.shape[1:])
+            in_place = (
+                out is not None and out.dtype == self.dtype and out.shape == shape
+            )
+            full = out if in_place else np.zeros(shape, self.dtype, order="F")
+            if vec.ndim == 1:
+                kernel(vec, full)
+            else:
+                for k in range(vec.shape[1]):
+                    kernel(vec[:, k], full[:, k])
+            if out is not None:
+                if not in_place:
+                    out += full
+                return out
+            # Without ``out``, the result has the selected entries only.
+            selected = kernel_cols if transpose else kernel_rows
+            return full if selected is None else full[selected]
+        else:
             all_rows, all_cols = setup_restrictions(self.shape, rows, cols)
             subset = self._array[np.ix_(all_rows, all_cols)]
             if transpose:
