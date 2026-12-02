@@ -704,14 +704,14 @@ impl<'a> IndexBlock<'a> {
         }
     }
 
-    /// The entries of `src` at the indices: borrowed for a range, packed
+    /// The entries of `src` at the indices: borrowed for a range, gathered
     /// into `buf` for a selection.
-    pub fn values<'b, F: SimdFloat>(&self, src: &'b [F], buf: &'b mut Vec<F>) -> &'b [F] {
+    pub fn gather<'b, F: Copy>(&self, src: &'b [F], buf: &'b mut Vec<F>) -> &'b [F] {
         match self {
             IndexBlock::Range(range) => &src[range.clone()],
-            IndexBlock::Selected(_) => {
-                buf.resize(self.len(), F::default());
-                self.pack(ArrayView1::from(src), (), buf);
+            IndexBlock::Selected(selection) => {
+                buf.clear();
+                buf.extend(selection.iter().map(|&i| src[i.as_usize()]));
                 buf
             }
         }
@@ -1251,8 +1251,8 @@ mod tests {
             assert_eq!(dst, [8.0, 11.0]);
         }
         let mut buf = Vec::new();
-        assert_eq!(range.values(&data, &mut buf), &[1.0, 2.0]);
-        assert_eq!(selected.values(&data, &mut buf), &[2.0, 0.0]);
+        assert_eq!(range.gather(&data, &mut buf), &[1.0, 2.0]);
+        assert_eq!(selected.gather(&data, &mut buf), &[2.0, 0.0]);
     }
 
     #[test]
