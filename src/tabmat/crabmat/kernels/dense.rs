@@ -680,8 +680,8 @@ impl<'x, 'a, F: SimdFloat> Product<'x, 'a, F> {
 
     /// The product: the dot products along the lanes if `dot`, the sum
     /// across them otherwise, with the centered entries squared first if
-    /// `SQUARE`. `out` is zeroed and has an entry per lane for the dot
-    /// products, per entry otherwise.
+    /// `SQUARE`. The product is added to `out`, which has an entry per
+    /// selected lane for the dot products, per selected entry otherwise.
     fn run<const SQUARE: bool>(&self, dot: bool, out: &mut [F]) {
         let arch = Arch::new();
         let block = |block: Range<usize>, res: &mut [F]| {
@@ -737,8 +737,9 @@ impl<'x, 'a, F: SimdFloat> Product<'x, 'a, F> {
     }
 }
 
-/// `out = (X - center)[rows, cols] @ v[cols]`; `out` has one zeroed entry
-/// per selected row, `v` an entry per column of `X`. An index outside `X` is
+/// `out[rows] += (X - center)[rows, cols] @ v[cols]`; `out` has an entry
+/// per row of `X` and `v` an entry per column. The entries of `out` for
+/// rows that are not selected are left as they are. An index outside `X` is
 /// an error.
 pub fn matvec<F: SimdFloat>(
     x: Centered<'_, F>,
@@ -748,15 +749,19 @@ pub fn matvec<F: SimdFloat>(
     out: &mut [F],
 ) -> Result<(), IndexError> {
     assert_eq!(v.len(), x.ncols(), "v has an entry per column of X");
+    assert_eq!(out.len(), x.nrows(), "out has an entry per row of X");
     rows.check(x.nrows(), "row")?;
     cols.check(x.ncols(), "column")?;
     let product = Product::new(x, v, rows, cols);
-    product.run::<false>(!product.lanes_are_columns, out);
+    add_at(rows, out, |out| {
+        product.run::<false>(!product.lanes_are_columns, out)
+    });
     Ok(())
 }
 
-/// `out = (X - center)[rows, cols].T @ v[rows]`; `out` has one zeroed entry
-/// per selected column, `v` an entry per row of `X`. An index outside `X`
+/// `out[cols] += (X - center)[rows, cols].T @ v[rows]`; `out` has an entry
+/// per column of `X` and `v` an entry per row. The entries of `out` for
+/// columns that are not selected are left as they are. An index outside `X`
 /// is an error.
 pub fn transpose_matvec<F: SimdFloat>(
     x: Centered<'_, F>,
@@ -766,16 +771,35 @@ pub fn transpose_matvec<F: SimdFloat>(
     out: &mut [F],
 ) -> Result<(), IndexError> {
     assert_eq!(v.len(), x.nrows(), "v has an entry per row of X");
+    assert_eq!(out.len(), x.ncols(), "out has an entry per column of X");
     rows.check(x.nrows(), "row")?;
     cols.check(x.ncols(), "column")?;
     let product = Product::new(x, v, rows, cols);
-    product.run::<false>(product.lanes_are_columns, out);
+    add_at(cols, out, |out| {
+        product.run::<false>(product.lanes_are_columns, out)
+    });
     Ok(())
 }
 
-/// `out[j] = sum_i weights[i] * (X[i, j] - shift[j])**2`, with `shift` the
-/// center of `x`; `out` has one zeroed entry per column of `X`, `weights`
-/// an entry per row. This is `transpose_matvec` with the centered entries
+/// Lets `product` add its result, which has an entry per selected entry of
+/// an axis, to the entries of `out` that `selection` lists: to `out` itself
+/// for a selection of everything, by way of a buffer otherwise.
+fn add_at<F: Float>(selection: Selection<'_>, out: &mut [F], product: impl FnOnce(&mut [F])) {
+    match selection {
+        Selection::All => product(out),
+        Selection::Subset(indices) => {
+            let mut selected = vec![F::default(); indices.len()];
+            product(&mut selected);
+            for (&i, value) in indices.iter().zip(selected) {
+                out[i as usize] += value;
+            }
+        }
+    }
+}
+
+/// `out[j] += sum_i weights[i] * (X[i, j] - shift[j])**2`, with `shift` the
+/// center of `x`; `out` has an entry per column of `X`, `weights` an entry
+/// per row. This is `transpose_matvec` with the centered entries
 /// squared.
 pub fn transpose_square_dot_weights<F: SimdFloat>(
     x: Centered<'_, F>,
@@ -867,6 +891,24 @@ mod tests {
                     .sum()
             })
             .collect()
+    }
+
+    /// What a product added to the selected entries of an output that was
+    /// all ones; checks that it left the other entries alone.
+    fn added(out: &[f64], selection: Option<&[i32]>, expected: &[f64]) -> Vec<f64> {
+        let Some(selection) = selection else {
+            return out.iter().map(|&o| o - 1.0).collect();
+        };
+        assert_eq!(selection.len(), expected.len());
+        let mut untouched = out.to_vec();
+        for &i in selection {
+            untouched[i as usize] = 1.0;
+        }
+        assert!(
+            untouched.iter().all(|&o| o == 1.0),
+            "wrote outside the selection"
+        );
+        selection.iter().map(|&i| out[i as usize] - 1.0).collect()
     }
 
     /// The layouts a kernel is tested in: C order, Fortran order, and a
@@ -969,8 +1011,9 @@ mod tests {
                             for threads in THREADS {
                                 let mut first = None;
                                 for _ in 0..2 {
-                                    let mut out_m = vec![0.0; exp_m.len()];
-                                    let mut out_r = vec![0.0; exp_r.len()];
+                                    // The products add to the selected entries of
+                                    // an output over the whole axis.
+                                    let (mut out_m, mut out_r) = (vec![1.0; n], vec![1.0; m]);
                                     with_threads(threads, || {
                                         matvec(op, &v_cols, rows.into(), cols.into(), &mut out_m)
                                             .unwrap();
@@ -983,8 +1026,20 @@ mod tests {
                                         )
                                         .unwrap();
                                     });
-                                    assert_close(&out_m, &exp_m, 1e-12, &format!("matvec {what}"));
-                                    assert_close(&out_r, &exp_r, 1e-12, &format!("rmatvec {what}"));
+                                    let added_m = added(&out_m, rows, &exp_m);
+                                    let added_r = added(&out_r, cols, &exp_r);
+                                    assert_close(
+                                        &added_m,
+                                        &exp_m,
+                                        1e-12,
+                                        &format!("matvec {what}"),
+                                    );
+                                    assert_close(
+                                        &added_r,
+                                        &exp_r,
+                                        1e-12,
+                                        &format!("rmatvec {what}"),
+                                    );
                                     match &first {
                                         None => first = Some((out_m, out_r)),
                                         Some(f) => assert!(

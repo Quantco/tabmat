@@ -5,9 +5,8 @@ import scipy.sparse
 from scipy.sparse import csc_matrix
 
 from tabmat import CategoricalMatrix, DenseMatrix, SparseMatrix, SplitMatrix
-from tabmat.crabmat.dense import matvec as dense_matvec
+from tabmat.crabmat import dense
 from tabmat.crabmat.dense import sandwich as dense_sandwich
-from tabmat.crabmat.dense import transpose_matvec as dense_rmatvec
 from tabmat.ext.sparse import sparse_sandwich
 
 
@@ -165,6 +164,28 @@ def test_categorical_dense_sandwich_center(order, dtype, kind):
     A_dense = cat.toarray().astype(np.float64)[rows]
     Bc = B.astype(np.float64)[np.ix_(rows, B_cols)] - center[B_cols]
     _assert_close_to(out, A_dense.T @ (d.astype(np.float64)[rows, None] * Bc), dtype)
+
+
+def _dense_product(kernel, X, v, rows=None, cols=None, center=None):
+    """The selected entries of what a dense product kernel adds to zeros."""
+    transpose = kernel is dense.transpose_matvec
+    out = np.zeros(X.shape[1] if transpose else X.shape[0], dtype=X.dtype)
+    kernel(X, v, out, rows, cols, center)
+    selected = cols if transpose else rows
+    untouched = np.ones(len(out), dtype=bool)
+    if selected is not None:
+        untouched[selected] = False
+        assert not out[untouched].any()
+        return out[selected]
+    return out
+
+
+def dense_matvec(X, v, rows=None, cols=None, center=None):
+    return _dense_product(dense.matvec, X, v, rows, cols, center)
+
+
+def dense_rmatvec(X, v, rows=None, cols=None, center=None):
+    return _dense_product(dense.transpose_matvec, X, v, rows, cols, center)
 
 
 # (5000, 30) runs in parallel and the others serially; widths 9 and 3 also

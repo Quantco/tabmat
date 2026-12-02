@@ -290,24 +290,38 @@ class DenseMatrix(MatrixBase):
                 kernel_cols = set_up_rows_or_cols(kernel_cols, self.shape[1])
             fast_fnc = dense_transpose_matvec if transpose else dense_matvec
 
-            def kernel(v):
+            def kernel(v, into):
+                # Adds the product to ``into``, which has an entry per row
+                # (matvec) or per column (transpose_matvec) of the matrix.
                 v = prepare_vector(v)
-                return fast_fnc(self._array, v, kernel_rows, kernel_cols, center=center)
+                fast_fnc(self._array, v, into, kernel_rows, kernel_cols, center=center)
 
-            # TODO: should take 'out' parameter
-            if vec.ndim == 1:
-                res = kernel(vec)
-            elif vec.ndim == 2 and vec.shape[1] == 1:
-                res = kernel(vec[:, 0])[:, None]
-            elif vec.ndim == 2 and vec.shape[1] > 1 and center is not None:
-                res = np.stack([kernel(v) for v in vec.T], axis=1)
-            else:
-                all_rows, all_cols = setup_restrictions(self.shape, rows, cols)
-                subset = self._array[np.ix_(all_rows, all_cols)]
-                if transpose:
-                    res = subset.T.dot(vec[all_rows])
+            if vec.ndim == 1 or vec.shape[1] == 1 or center is not None:
+                axis_len = self.shape[1] if transpose else self.shape[0]
+                shape = (axis_len, *vec.shape[1:])
+                in_place = (
+                    out is not None and out.dtype == self.dtype and out.shape == shape
+                )
+                full = out if in_place else np.zeros(shape, self.dtype, order="F")
+                if vec.ndim == 1:
+                    kernel(vec, full)
                 else:
-                    res = subset.dot(vec[all_cols])
+                    for k in range(vec.shape[1]):
+                        kernel(vec[:, k], full[:, k])
+                if out is not None:
+                    if not in_place:
+                        out += full
+                    return out
+                # Without ``out``, the result has the selected entries only.
+                selected = kernel_cols if transpose else kernel_rows
+                return full if selected is None else full[selected]
+
+            all_rows, all_cols = setup_restrictions(self.shape, rows, cols)
+            subset = self._array[np.ix_(all_rows, all_cols)]
+            if transpose:
+                res = subset.T.dot(vec[all_rows])
+            else:
+                res = subset.dot(vec[all_cols])
 
         if out is None:
             return res
