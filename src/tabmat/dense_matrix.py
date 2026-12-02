@@ -178,7 +178,13 @@ class DenseMatrix(MatrixBase):
         """
         d = prepare_vector(d)
         check_sandwich_compatible(self, d)
-        rows, cols = setup_restrictions(self.shape, rows, cols)
+        # NOTE: We assume that rows are unique, so all of them in any order
+        # are no restriction; the kernel then reads whole columns.
+        if rows is not None and len(rows) == self.shape[0]:
+            rows = None
+        if rows is not None:
+            rows = set_up_rows_or_cols(rows, self.shape[0])
+        cols = set_up_rows_or_cols(cols, self.shape[1])
         return dense_sandwich(self._array, d, rows, cols, center=center)
 
     def _centered_transpose_matvec(
