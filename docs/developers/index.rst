@@ -97,8 +97,10 @@ In C order the roles swap. ``matvec`` is a dot product along each row, and
 four:
 
 * **along the lanes**: reduce every lane to one number, its dot product with
-  a vector that all lanes share;
-* **across the lanes**: add the lanes up, each times its own scalar.
+  a vector that all lanes share. The result has one number per lane.
+* **across the lanes**: add the lanes up, each times its own scalar. The
+  result has one number per position along a lane: ``out[k]`` sums entry
+  ``k`` of every lane.
 
 .. figure:: /_static/developers/reductions.svg
    :width: 100%
@@ -133,15 +135,18 @@ Blocks, and which axis owns the result
 --------------------------------------
 
 To share a product between threads it is cut into blocks. There are two ways
-to cut: into groups of whole lanes, or into stretches of entries of every
-lane. The choice matters because of where each block's contribution goes.
+to cut: into groups of whole lanes, or into a range of positions ``k`` taken
+from every lane (in Fortran order: a range of rows of every column). The code
+calls the positions along a lane *entries*, hence ``BlockAxis::Lanes`` and
+``BlockAxis::Entries``. The choice matters because of where each block's
+contribution goes.
 
 If each lane is reduced to one number, a block of lanes produces its own slice
 of the result: blocks of lanes **own** their output, and threads can write it
-without coordination. A block of entries, by contrast, contributes a partial
+without coordination. A block of positions, by contrast, contributes a partial
 dot product to every lane, so every thread needs its own copy of the result,
 and the copies are added at the end. For the sum across lanes it is the other
-way round: blocks of entries own their slice of the result, blocks of lanes
+way round: blocks of positions own their slice of the result, blocks of lanes
 all add into all of it.
 
 .. figure:: /_static/developers/block-axes.svg
@@ -150,7 +155,7 @@ all add into all of it.
    :alt: A 2 x 2 grid of block axis against reduction; two cells own their
          output, two share it through private copies.
 
-   Blocks of lanes or of entries, against a result per lane or per entry, with
+   Blocks of lanes or of positions, against a result per lane or per position, with
    three threads. Two combinations own their output; the other two need a
    private copy of the result per thread.
 

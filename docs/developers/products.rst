@@ -23,7 +23,9 @@ Two products in terms of lanes
   (Fortran order), the lanes are the columns and ``Product::a`` is ``X``;
   otherwise the lanes are the rows and ``a`` is ``X.t()`` (``reversed_axes``,
   no copy). Either way, *the lanes are the columns of* ``a``.
-* The selections follow: ``lanes`` and ``entries`` are ``cols`` and
+* The selections follow. The code calls the positions along a lane its
+  *entries*: entry ``k`` of a column lane is row ``k``, entry ``k`` of a row
+  lane is column ``k``. ``lanes`` and ``entries`` are ``cols`` and
   ``rows`` (Fortran order) or ``rows`` and ``cols`` (otherwise), with
   ``n_lanes`` and ``n_entries`` their lengths.
 
@@ -32,12 +34,14 @@ Two products in terms of lanes
 of lanes there are then only two products, ``Reduce``:
 
 ``Reduce::AlongLanes``
-   a number per lane: every lane is reduced to its dot product with ``v``
-   (``dot_lanes``). ``v`` is indexed by entry and shared by all lanes.
+   one number per lane: every lane is reduced to its dot product with ``v``
+   (``dot_lanes``). ``v`` has one weight per position along a lane and is
+   shared by all lanes.
 
 ``Reduce::AcrossLanes``
-   a number per entry: the lanes are added up, each times its own entry of
-   ``v`` (``axpy_lanes``). ``v`` is indexed by lane: one scalar per lane.
+   one number per position along the lanes: ``out[k]`` is the sum over all
+   lanes of entry ``k`` of the lane, each lane times its own scalar ``v[t]``
+   (``axpy_lanes``).
 
 The rule is ``AlongLanes`` exactly when ``lanes_are_columns == (per ==
 Per::Column)``:
@@ -117,7 +121,7 @@ result.
    :width: 100%
    :target: ../_static/developers/block-axes.svg
    :alt: A 2 x 2 grid: blocks of lanes or blocks of entries, against a result
-         per lane or per entry. Two cells own their slice of out, two share it.
+         per lane or per position. Two cells own their slice of out, two share it.
 
    The block axis against the reduction, with three blocks and three workers.
    Where the blocks own their slice of ``out`` (top left, bottom right) they

@@ -210,7 +210,7 @@
   <text x="652" y="286.5" class="cs">dots: res[p..p+N] += sums,</text>
   <text x="652" y="304" class="s">  one number per lane of the group</text>
   <text x="652" y="321.5" class="cs">sums across: res[k] += ...,</text>
-  <text x="652" y="339" class="s">  one number per entry of the block</text>
+  <text x="652" y="339" class="s">  one number per position k in the block</text>
   <text x="652" y="356.5" class="s"></text>
   <text x="652" y="374" class="s">BlockAxis::Lanes is the same picture</text>
   <text x="652" y="391.5" class="s">with the block = a range of whole lanes</text>

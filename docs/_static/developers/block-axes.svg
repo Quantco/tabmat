@@ -18,10 +18,10 @@
     </pattern>
   </defs>
   <rect x="0" y="0" width="900" height="890" fill="#FFFFFF"/>
-  <text x="232" y="26" class="h" text-anchor="middle">Reduce::AlongLanes: out has one entry per lane</text>
-  <text x="232" y="44" class="s" text-anchor="middle">dot products: matvec on rows, transpose_matvec on columns</text>
-  <text x="672" y="26" class="h" text-anchor="middle">Reduce::AcrossLanes: out has one entry per entry</text>
-  <text x="672" y="44" class="s" text-anchor="middle">lanes added up: matvec on columns, transpose_matvec on rows</text>
+  <text x="232" y="26" class="h" text-anchor="middle">Reduce::AlongLanes: one number per lane</text>
+  <text x="232" y="44" class="s" text-anchor="middle">out[t] = dot product of lane t; matvec on rows, transpose_matvec on columns</text>
+  <text x="672" y="26" class="h" text-anchor="middle">Reduce::AcrossLanes: one number per position k</text>
+  <text x="672" y="44" class="s" text-anchor="middle">out[k] sums entry k of every lane; matvec on columns, transpose_matvec on rows</text>
   <rect x="12" y="60" width="440" height="400" rx="8" fill="#FCFCFC" stroke="#CCCCCC" stroke-width="1"/>
   <text x="26" y="82" class="t" font-weight="bold">BlockAxis::Lanes: blocks of whole lanes</text>
   <rect x="52" y="122" width="17" height="17" fill="#DCE6F1" stroke="#B0B0B0" stroke-width="0.5"/>
@@ -136,7 +136,7 @@
   <rect x="120" y="122" width="68" height="153" fill="none" stroke="#E07B00" stroke-width="1.8"/>
   <rect x="188" y="122" width="68" height="153" fill="none" stroke="#3E8E41" stroke-width="1.8"/>
   <text x="52" y="114" class="n">lanes -&gt;</text>
-  <text x="44" y="126" class="n" text-anchor="end" transform="rotate(-90 44 126)">entries</text>
+  <text x="44" y="198.5" class="n" text-anchor="middle" transform="rotate(-90 44 198.5)">position k</text>
   <rect x="52" y="291" width="17" height="17" fill="#DCE6F1" stroke="#8E5C9E" stroke-width="0.6"/>
   <rect x="69" y="291" width="17" height="17" fill="#DCE6F1" stroke="#8E5C9E" stroke-width="0.6"/>
   <rect x="86" y="291" width="17" height="17" fill="#DCE6F1" stroke="#8E5C9E" stroke-width="0.6"/>
@@ -269,7 +269,7 @@
   <rect x="560" y="122" width="68" height="153" fill="none" stroke="#E07B00" stroke-width="1.8"/>
   <rect x="628" y="122" width="68" height="153" fill="none" stroke="#3E8E41" stroke-width="1.8"/>
   <text x="492" y="114" class="n">lanes -&gt;</text>
-  <text x="484" y="126" class="n" text-anchor="end" transform="rotate(-90 484 126)">entries</text>
+  <text x="484" y="198.5" class="n" text-anchor="middle" transform="rotate(-90 484 198.5)">position k</text>
   <rect x="714" y="122" width="17" height="17" fill="#DCE6F1" stroke="#4E79A7" stroke-width="0.6"/>
   <rect x="714" y="139" width="17" height="17" fill="#DCE6F1" stroke="#4E79A7" stroke-width="0.6"/>
   <rect x="714" y="156" width="17" height="17" fill="#DCE6F1" stroke="#4E79A7" stroke-width="0.6"/>
@@ -316,7 +316,7 @@
   <text x="466" y="422" class="s">a copy per worker as long as a lane; inside a worker every</text>
   <text x="466" y="438" class="s">block sums into its own `local` first (the two-level sum)</text>
   <rect x="12" y="474" width="440" height="400" rx="8" fill="#FCFCFC" stroke="#CCCCCC" stroke-width="1"/>
-  <text x="26" y="496" class="t" font-weight="bold">BlockAxis::Entries: blocks of ENTRY_BLOCK entries</text>
+  <text x="26" y="496" class="t" font-weight="bold">BlockAxis::Entries: blocks of ENTRY_BLOCK positions</text>
   <rect x="52" y="536" width="17" height="17" fill="#DCE6F1" stroke="#B0B0B0" stroke-width="0.5"/>
   <rect x="69" y="536" width="17" height="17" fill="#DCE6F1" stroke="#B0B0B0" stroke-width="0.5"/>
   <rect x="86" y="536" width="17" height="17" fill="#DCE6F1" stroke="#B0B0B0" stroke-width="0.5"/>
@@ -429,7 +429,7 @@
   <rect x="52" y="587" width="204" height="51" fill="none" stroke="#E07B00" stroke-width="1.8"/>
   <rect x="52" y="638" width="204" height="51" fill="none" stroke="#3E8E41" stroke-width="1.8"/>
   <text x="52" y="528" class="n">lanes -&gt;</text>
-  <text x="44" y="540" class="n" text-anchor="end" transform="rotate(-90 44 540)">entries</text>
+  <text x="44" y="612.5" class="n" text-anchor="middle" transform="rotate(-90 44 612.5)">position k</text>
   <rect x="52" y="705" width="17" height="17" fill="#DCE6F1" stroke="#4E79A7" stroke-width="0.6"/>
   <rect x="69" y="705" width="17" height="17" fill="#DCE6F1" stroke="#4E79A7" stroke-width="0.6"/>
   <rect x="86" y="705" width="17" height="17" fill="#DCE6F1" stroke="#4E79A7" stroke-width="0.6"/>
@@ -488,7 +488,7 @@
   <text x="26" y="836" class="s">a copy of out per worker: as long as the number of lanes</text>
   <text x="26" y="852" class="s">each block adds one finished partial dot per lane</text>
   <rect x="452" y="474" width="440" height="400" rx="8" fill="#FCFCFC" stroke="#CCCCCC" stroke-width="1"/>
-  <text x="466" y="496" class="t" font-weight="bold">BlockAxis::Entries: blocks of ENTRY_BLOCK entries</text>
+  <text x="466" y="496" class="t" font-weight="bold">BlockAxis::Entries: blocks of ENTRY_BLOCK positions</text>
   <rect x="492" y="536" width="17" height="17" fill="#DCE6F1" stroke="#B0B0B0" stroke-width="0.5"/>
   <rect x="509" y="536" width="17" height="17" fill="#DCE6F1" stroke="#B0B0B0" stroke-width="0.5"/>
   <rect x="526" y="536" width="17" height="17" fill="#DCE6F1" stroke="#B0B0B0" stroke-width="0.5"/>
@@ -601,7 +601,7 @@
   <rect x="492" y="587" width="204" height="51" fill="none" stroke="#E07B00" stroke-width="1.8"/>
   <rect x="492" y="638" width="204" height="51" fill="none" stroke="#3E8E41" stroke-width="1.8"/>
   <text x="492" y="528" class="n">lanes -&gt;</text>
-  <text x="484" y="540" class="n" text-anchor="end" transform="rotate(-90 484 540)">entries</text>
+  <text x="484" y="612.5" class="n" text-anchor="middle" transform="rotate(-90 484 612.5)">position k</text>
   <rect x="714" y="536" width="17" height="17" fill="#DCE6F1" stroke="#8E5C9E" stroke-width="0.6"/>
   <rect x="714" y="553" width="17" height="17" fill="#DCE6F1" stroke="#8E5C9E" stroke-width="0.6"/>
   <rect x="714" y="570" width="17" height="17" fill="#DCE6F1" stroke="#8E5C9E" stroke-width="0.6"/>

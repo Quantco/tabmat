@@ -61,7 +61,7 @@
   <line x1="184" y1="237" x2="350" y2="237" stroke="#444444" stroke-width="1.2" marker-end="url(#arrow)"/>
   <line x1="184" y1="263" x2="350" y2="263" stroke="#444444" stroke-width="1.2" marker-end="url(#arrow)"/>
   <line x1="184" y1="289" x2="350" y2="289" stroke="#444444" stroke-width="1.2" marker-end="url(#arrow)"/>
-  <text x="367" y="320" class="s" text-anchor="middle">one per entry</text>
+  <text x="367" y="320" class="s" text-anchor="middle">one per position k</text>
   <text x="26" y="370" class="cs">out[k] += sum_t (x[t][k] - c) * v[t]   (lanes added up)</text>
   <text x="26" y="388" class="s">the arrows cross the lanes: four lanes are streamed side by side</text>
   <rect x="452" y="60" width="440" height="360" rx="8" fill="#FCFCFC" stroke="#CCCCCC" stroke-width="1"/>
@@ -189,7 +189,7 @@
   <line x1="659" y1="510" x2="659" y2="676" stroke="#444444" stroke-width="1.2" marker-end="url(#arrow)"/>
   <line x1="685" y1="510" x2="685" y2="676" stroke="#444444" stroke-width="1.2" marker-end="url(#arrow)"/>
   <line x1="711" y1="510" x2="711" y2="676" stroke="#444444" stroke-width="1.2" marker-end="url(#arrow)"/>
-  <text x="672" y="722" class="s" text-anchor="middle">one per entry</text>
+  <text x="672" y="722" class="s" text-anchor="middle">one per position k</text>
   <text x="466" y="742" class="cs">out[k] += sum_t (x[t][k] - c) * v[t]   (lanes added up)</text>
   <text x="466" y="760" class="s">the arrows cross the lanes: four lanes are streamed side by side</text>
 </svg>
