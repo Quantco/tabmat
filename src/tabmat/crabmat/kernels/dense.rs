@@ -32,8 +32,9 @@
 //!   columns with the `R` columns to its part of `out`, [`SWEEP_COLS`]
 //!   columns at a time;
 //! - each such stretch is tiled with register tiles of `IB x JB`
-//!   accumulators (4x4 where it fits, 2 and 1 for the remainders), see
-//!   [`dot_tile`]. The sweep over tile columns is clipped at the diagonal
+//!   accumulators, see [`dot_tile`]: 4x4 where the instruction set has the
+//!   registers for it and 4x3 where it has not ([`tile_fits`]), 2 and 1 for
+//!   the remainders. The sweep over tile columns is clipped at the diagonal
 //!   so that only the lower triangle is accumulated.
 //!
 //! That the two panels are the same columns, once with and once without
@@ -165,6 +166,19 @@ fn dot_tile<S: Simd, F: SimdFloat, const IB: usize, const JB: usize>(
     sums
 }
 
+/// Whether an `IB x JB` tile fits the vector registers of the instruction set
+/// `S`: its `IB * JB` accumulators and the `JB` vectors of `R` of a step,
+/// with a register left for one vector of `L` at a time. NEON and AVX-512 have 32 registers, which
+/// take the 4x4 tile; AVX2 and SSE have 16, where it does not fit: compiled
+/// for AVX2, its loop kept 6 of the 16 accumulators on the stack (44
+/// instructions with 12 stack moves per step), against none for the 4x3
+/// tile (23 instructions). Every entry of the result has its own
+/// accumulator, so the shape of the tile does not change the result.
+#[inline(always)]
+const fn tile_fits<S: Simd>(ib: usize, jb: usize) -> bool {
+    ib * jb + jb < S::REGISTER_COUNT
+}
+
 /// The starts of the `width`-wide tiles that fit in `range`, and the rest of
 /// the range, which is left for a narrower tile.
 #[inline(always)]
@@ -177,7 +191,8 @@ fn tiles(range: Range<usize>, width: usize) -> (StepBy<Range<usize>>, Range<usiz
 /// `out` at or below the diagonal, which passes through column `diag` of its
 /// row 0. `out` has a row per column of `l` and a column per column of `r`.
 /// The block is walked [`SWEEP_COLS`] columns at a time, each stretch
-/// covered with the largest register tiles that fit (4, 2 or 1 on a side).
+/// covered with the largest register tiles that fit (4, 3, 2 or 1 on a
+/// side).
 ///
 /// This is the operation that `pulp` dispatches to the instruction set
 /// detected at run time. Everything below the dispatch is
@@ -206,8 +221,8 @@ impl<F: SimdFloat> WithSimd for TriangleBlock<'_, F> {
 
 impl<F: SimdFloat> TriangleBlock<'_, F> {
     /// The rows `rows` of the columns `cols` of the block in tiles `IB` rows
-    /// high, each row of tiles in the widest tiles that fit; returns the
-    /// rows that are left over. Only the lower triangle is computed: the
+    /// high, each row of tiles in the widest tiles that fit the columns and
+    /// the registers ([`tile_fits`]); returns the rows that are left over. Only the lower triangle is computed: the
     /// sweep over the columns of the rows `i..i + IB` stops at the end of
     /// the tile that holds their diagonal entries.
     #[inline(always)]
@@ -220,7 +235,11 @@ impl<F: SimdFloat> TriangleBlock<'_, F> {
         let (tiled, rest) = tiles(rows, IB);
         for i in tiled {
             let cols = cols.start..cols.end.min(self.diag + i + IB);
-            let cols = self.tile_cols::<S, IB, 4>(simd, i, cols);
+            let cols = if tile_fits::<S>(IB, 4) {
+                self.tile_cols::<S, IB, 4>(simd, i, cols)
+            } else {
+                self.tile_cols::<S, IB, 3>(simd, i, cols)
+            };
             let cols = self.tile_cols::<S, IB, 2>(simd, i, cols);
             self.tile_cols::<S, IB, 1>(simd, i, cols);
         }
