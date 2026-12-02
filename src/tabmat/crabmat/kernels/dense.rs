@@ -732,12 +732,21 @@ impl<'x, 'a, F: SimdFloat> Product<'x, 'a, F> {
             // statically between the workers, each accumulating into its
             // own copy of `out`.
             partial_sums(n_workers, out, |w, out| {
-                // Each block is summed into its own buffer first, like the
-                // C++ (which added it to the shared result atomically): the
-                // two-level sum keeps the rounding error of a long range
-                // small.
+                let blocks = self.blocks.part(w, n_workers);
+                if dot {
+                    // A block adds one finished dot product per lane.
+                    blocks.iter().for_each(|b| block(b, out));
+                    return;
+                }
+                // The lanes of a block are summed into a buffer of their
+                // own first, and the buffers are then added up. Adding lane
+                // after lane straight into `out` puts a million terms into
+                // one float32 accumulator per entry, with a measured
+                // relative error of 2e-4 (a million rows of positive data
+                // in C order, 2e-3 for four million) where the two levels
+                // give 5e-7.
                 let mut local = vec![F::default(); out.len()];
-                for b in self.blocks.part(w, n_workers).iter() {
+                for b in blocks.iter() {
                     local.fill(F::default());
                     block(b, &mut local);
                     for (o, &l) in out.iter_mut().zip(&local) {
