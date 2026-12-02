@@ -638,6 +638,34 @@ def test_indexing_ix_both(mat):
     np.testing.assert_array_equal(res, expected)
 
 
+@pytest.mark.parametrize("order", ["C", "F"])
+@pytest.mark.parametrize(
+    "indexer",
+    [
+        np.array([4, 0, 2]),
+        (np.array([4, 0, 2]), slice(None)),
+        np.ix_([4, 0, 2], [1, 0]),
+        np.arange(5) % 2 == 0,
+        (slice(None), np.array([2, 0])),
+        slice(0, 5, 2),
+    ],
+)
+def test_dense_indexing_copies_in_fortran_order(order, indexer):
+    # Indexing with an array copies; the copy has contiguous columns, which
+    # is the layout the kernels are fastest on, whatever the source layout.
+    array = np.asarray(np.arange(15.0).reshape(5, 3), order=order)
+    res = tm.DenseMatrix(array)[indexer]
+    np.testing.assert_array_equal(res.A, array[indexer])
+    assert res.A.flags["F_CONTIGUOUS"]
+
+
+def test_dense_contiguous_slice_stays_a_view():
+    array = np.arange(15.0).reshape(5, 3)
+    res = tm.DenseMatrix(array)[1:4]
+    assert np.shares_memory(res.A, array)
+    assert res.A.flags["C_CONTIGUOUS"]
+
+
 @pytest.mark.parametrize("mat", get_all_matrix_base_subclass_mats())
 def test_split_matrix_creation(mat):
     sm = tm.SplitMatrix(matrices=[mat, mat])
