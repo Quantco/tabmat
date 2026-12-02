@@ -64,26 +64,33 @@
 //!
 //! # The matrix-vector products
 //!
-//! `dense_matvec` and `dense_rmatvec` take `rows` and `cols` as `None` for
-//! "all of them". The inner loops run along the contiguous direction of `X`
-//! (down a column for Fortran order, along a row for C order) and are
-//! vectorised with the shared centered dot and axpy kernels when that
-//! direction is not restricted; otherwise they fall back to indexed loads.
-//! Row blocks are split between the threads (with partial results summed in
-//! worker order for `rmatvec`, whose output is shared); small products run
-//! on one thread, since starting the threads would cost more than the
-//! product.
+//! `dense_matvec`, `dense_rmatvec` and the weighted sums of squares take
+//! `rows` and `cols` as `None` for "all of them". They are one walk over
+//! the *lanes* of `X`, its contiguous direction (the columns for Fortran
+//! order, the rows for C order), with two kernels ([`Product`]): a dot
+//! product along every lane, or the sum of the lanes across them, four lanes
+//! at a time. `matvec` on rows is `rmatvec` on columns and the other way
+//! round, and the sums of squares are `rmatvec` with squared entries. Lanes
+//! whose entries are a contiguous range are read as slices by the SIMD
+//! kernels ([`dot_lanes`], [`axpy_lanes`]), others entry by entry
+//! ([`dot_lanes_at`], [`axpy_lanes_at`]) with the same arithmetic per lane.
+//!
+//! The walk is cut into blocks along the longer direction of the lanes and
+//! the blocks split between the threads; where the blocks all add to the same
+//! result, the workers' partial results are summed in worker order. Small
+//! products run on one thread, since starting the threads would cost more
+//! than the product.
 
 use std::iter::StepBy;
 use std::ops::Range;
 
-use ndarray::{s, ArrayViewMut2, Axis};
+use ndarray::{s, ArrayView2, ArrayViewMut2, Axis};
 use pulp::{Arch, Simd, WithSimd};
 use rayon::prelude::*;
 
 use super::{
-    centered_axpy, centered_axpy4, centered_axpy_vc, centered_dot, centered_dot_vc, for_each,
-    mirror_lower_triangle, partial_sums, Blocks, Centered, Float, RowBlock, SimdFloat,
+    axpy_lanes, axpy_lanes_at, dot_lanes, dot_lanes_at, for_each, mirror_lower_triangle,
+    partial_sums, unzip, Blocks, Center, Centered, Float, IndexBlock, SimdFloat,
 };
 
 // ---------------------------------------------------------------------------
@@ -128,12 +135,6 @@ fn dot_tile<S: Simd, F: SimdFloat, const IB: usize, const JB: usize>(
         }
     }
     sums
-}
-
-/// An array of pairs as a pair of arrays.
-#[inline(always)]
-fn unzip<A: Copy, B: Copy, const N: usize>(pairs: [(A, B); N]) -> ([A; N], [B; N]) {
-    (pairs.map(|p| p.0), pairs.map(|p| p.1))
 }
 
 /// The starts of the `width`-wide tiles that fit in `range`, and the rest of
@@ -323,27 +324,19 @@ impl<F: SimdFloat> Sandwich<'_, '_, F> {
         let klen = x_rows.step().min(x_rows.len_indices());
         let mut l_buf = vec![F::default(); if in_place { 0 } else { cols.len() * klen }];
         let mut r_buf = vec![F::default(); self.out_cols.step().min(cols.len()) * klen];
-        let mut d_buf = vec![F::default(); if self.rows.is_some() { klen } else { 0 }];
+        let mut d_buf = Vec::new();
         for rk in x_rows.iter() {
             let klen = rk.len();
-            let rows = RowBlock::new(self.rows, rk.clone());
+            let rows = IndexBlock::new(self.rows, rk.clone());
             let l: Vec<&[F]> = if in_place {
                 let column = |&j: &i32| &x.column_slice(j as usize)[rk.clone()];
                 cols.iter().map(column).collect()
             } else {
                 pack_runs(&mut l_buf, klen, cols, parallel, |&j, run| {
-                    x.pack_column(j as usize, rows.clone(), run)
+                    x.pack_column(j as usize, &rows, run)
                 })
             };
-            let d: &[F] = match rows {
-                RowBlock::Range(rows) => &d[rows],
-                RowBlock::Selected(rows) => {
-                    for (dk, &i) in d_buf.iter_mut().zip(rows) {
-                        *dk = d[i as usize];
-                    }
-                    &d_buf[..klen]
-                }
-            };
+            let d = rows.values(d, &mut d_buf);
             for cj in self.out_cols.iter() {
                 let r = pack_runs(&mut r_buf, klen, &l[cj.clone()], parallel, |l, run| {
                     for ((r, &l), &d) in run.iter_mut().zip(*l).zip(d) {
@@ -421,269 +414,355 @@ pub fn sandwich<F: SimdFloat>(
 /// threads costs more than the product.
 const PARALLEL_MIN_WORK: usize = 100_000;
 
-/// Rows per block of the matrix-vector kernels when the columns of `X` are
-/// contiguous: longer blocks mean fewer column switches per block.
-const ROW_BLOCK_F: usize = 4096;
+/// Entries per block when a product walks its lanes in blocks of entries:
+/// short enough for the block of the vector that the lanes share to stay in
+/// the first-level cache, long enough for few lane switches.
+const ENTRY_BLOCK: usize = 4096;
 
-/// Rows per block when the rows of `X` are contiguous.
-const ROW_BLOCK_C: usize = 1024;
+/// Lanes per block when a product walks blocks of lanes, at most; a parallel
+/// product on few lanes uses shorter blocks, several per thread.
+const LANE_BLOCK: usize = 1024;
 
-/// The index of the `k`-th selected row or column: `k` itself without a
-/// selection.
-#[inline(always)]
-fn select(sel: Option<&[i32]>, k: usize) -> usize {
-    sel.map_or(k, |s| s[k] as usize)
+/// The centers of the lanes of a product, in the form the lane kernels take
+/// them for `N` lanes.
+trait LaneCenters<F: SimdFloat>: Copy {
+    type Of<const N: usize>: Center<F, N>;
+    fn of<const N: usize>(self, lanes: [usize; N]) -> Self::Of<N>;
 }
 
-/// The shape of a matrix-vector product: the selected rows and columns
-/// (`None` for all), and the row blocks that follow from the layout of `X`.
+/// The centers of lanes that are columns of `X`: one per lane, zero without
+/// a center.
 #[derive(Clone, Copy)]
-struct MatvecShape<'a> {
-    rows: Option<&'a [i32]>,
-    cols: Option<&'a [i32]>,
-    n_rows: usize,
-    n_cols: usize,
-    /// Whether the columns of `X` are contiguous (Fortran order), so that
-    /// the kernels walk down the columns; otherwise they walk along the
-    /// rows.
-    col_contiguous: bool,
-    /// The blocks of the selected rows, split between the threads.
-    blocks: Blocks,
+struct PerLane<'a, F>(Option<&'a [F]>);
+
+impl<F: SimdFloat> LaneCenters<F> for PerLane<'_, F> {
+    type Of<const N: usize> = [F; N];
+
+    #[inline(always)]
+    fn of<const N: usize>(self, lanes: [usize; N]) -> [F; N] {
+        lanes.map(|lane| self.0.map_or(F::default(), |center| center[lane]))
+    }
 }
 
-impl<'a> MatvecShape<'a> {
-    fn new<F: Float>(x: Centered<'_, F>, rows: Option<&'a [i32]>, cols: Option<&'a [i32]>) -> Self {
-        let col_contiguous = x.col_contiguous();
-        let n_rows = rows.map_or(x.nrows(), |r| r.len());
-        let row_block = if col_contiguous {
-            ROW_BLOCK_F
-        } else {
-            ROW_BLOCK_C
-        };
-        Self {
-            rows,
-            cols,
-            n_rows,
-            n_cols: cols.map_or(x.ncols(), |c| c.len()),
-            col_contiguous,
-            blocks: Blocks::new(0..n_rows, row_block),
+/// The centers of lanes that are rows of `X`: one per entry, the same in
+/// every lane.
+#[derive(Clone, Copy)]
+struct PerEntry<'a, F>(&'a [F]);
+
+impl<'a, F: SimdFloat> LaneCenters<F> for PerEntry<'a, F> {
+    type Of<const N: usize> = &'a [F];
+
+    #[inline(always)]
+    fn of<const N: usize>(self, _: [usize; N]) -> &'a [F] {
+        self.0
+    }
+}
+
+/// No centers.
+#[derive(Clone, Copy)]
+struct Uncentered;
+
+impl<F: SimdFloat> LaneCenters<F> for Uncentered {
+    type Of<const N: usize> = ();
+
+    #[inline(always)]
+    fn of<const N: usize>(self, _: [usize; N]) {}
+}
+
+/// One block of a matrix-vector product, in terms of the lanes of `X`: its
+/// lanes `lanes`, of which it reads the entries `entries`, are either
+/// reduced to a dot product with `v` each (`dot`), which is added to that
+/// lane's entry of `res`, or added to `res`, each times its entry of `v`.
+/// With `SQUARE` the centered entries are squared.
+///
+/// This is the operation `pulp` dispatches to the instruction set detected
+/// at run time.
+struct LaneBlock<'p, 'x, 'a, F, const SQUARE: bool> {
+    product: &'p Product<'x, 'a, F>,
+    lanes: IndexBlock<'a>,
+    entries: IndexBlock<'a>,
+    dot: bool,
+    res: &'p mut [F],
+}
+
+impl<F: SimdFloat, const SQUARE: bool> WithSimd for LaneBlock<'_, '_, '_, F, SQUARE> {
+    type Output = ();
+
+    #[inline(always)]
+    fn with_simd<S: Simd>(self, simd: S) {
+        let Self {
+            product,
+            lanes,
+            entries,
+            dot,
+            res,
+        } = self;
+        let (a, v) = (product.a, product.v);
+        // One instantiation of the sweep per kind of center and product.
+        macro_rules! sweep {
+            ($centers:expr) => {
+                if dot {
+                    sweep::<S, F, _, true, SQUARE>(simd, a, &lanes, &entries, $centers, v, res)
+                } else {
+                    sweep::<S, F, _, false, SQUARE>(simd, a, &lanes, &entries, $centers, v, res)
+                }
+            };
+        }
+        match (product.lanes_are_columns, product.center) {
+            (true, center) => sweep!(PerLane(center)),
+            (false, Some(center)) => sweep!(PerEntry(center)),
+            (false, None) => sweep!(Uncentered),
         }
     }
+}
 
-    /// Number of workers: one when the product is small.
-    fn n_workers(&self) -> usize {
-        if self.n_rows * self.n_cols > PARALLEL_MIN_WORK {
-            self.blocks.len().min(rayon::current_num_threads()).max(1)
+/// The lanes of a block, four at a time and then one by one.
+#[inline(always)]
+fn sweep<S: Simd, F: SimdFloat, C: LaneCenters<F>, const DOT: bool, const SQUARE: bool>(
+    simd: S,
+    a: ArrayView2<'_, F>,
+    lanes: &IndexBlock<'_>,
+    entries: &IndexBlock<'_>,
+    centers: C,
+    v: &[F],
+    res: &mut [F],
+) {
+    let rest = 0..lanes.len();
+    let rest = sweep_by::<S, F, C, 4, DOT, SQUARE>(simd, a, lanes, rest, entries, centers, v, res);
+    sweep_by::<S, F, C, 1, DOT, SQUARE>(simd, a, lanes, rest, entries, centers, v, res);
+}
+
+/// The lanes at `positions` of the block, `N` at a time; returns the
+/// positions that are left over.
+///
+/// Lanes whose entries are a contiguous range in `X` are read as slices by
+/// the SIMD kernels; otherwise (a selection of entries, or a view with a
+/// stride in both directions) entry by entry, with the same arithmetic per
+/// lane. `v` is indexed like `X`: by entry for the dot products, by lane for
+/// the axpys.
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+fn sweep_by<
+    S: Simd,
+    F: SimdFloat,
+    C: LaneCenters<F>,
+    const N: usize,
+    const DOT: bool,
+    const SQUARE: bool,
+>(
+    simd: S,
+    a: ArrayView2<'_, F>,
+    lanes: &IndexBlock<'_>,
+    positions: Range<usize>,
+    entries: &IndexBlock<'_>,
+    centers: C,
+    v: &[F],
+    res: &mut [F],
+) -> Range<usize> {
+    let (groups, rest) = tiles(positions, N);
+    for p in groups {
+        let ids: [usize; N] = std::array::from_fn(|t| lanes.get(p + t));
+        let x = ids.map(|lane| a.index_axis_move(Axis(1), lane));
+        let c = centers.of(ids);
+        // The entries as slices, where they are a contiguous range in `X`
+        // (the lanes all have the same stride).
+        let slices = match entries {
+            IndexBlock::Range(e) if x[0].to_slice().is_some() => {
+                let x = x.map(|x| &x.to_slice().expect("lanes have one stride")[e.clone()]);
+                Some((x, c.slice(e.clone()), e.clone()))
+            }
+            _ => None,
+        };
+        let selected = |e: &i32| *e as usize;
+        if DOT {
+            let sums = match (slices, entries) {
+                (Some((x, c, e)), _) => dot_lanes::<S, F, _, N, SQUARE>(simd, x, c, &v[e]),
+                (None, IndexBlock::Range(e)) => dot_lanes_at::<F, _, N, SQUARE>(x, e.clone(), c, v),
+                (None, IndexBlock::Selected(e)) => {
+                    dot_lanes_at::<F, _, N, SQUARE>(x, e.iter().map(selected), c, v)
+                }
+            };
+            for (res, sum) in res[p..p + N].iter_mut().zip(sums) {
+                *res += sum;
+            }
+        } else {
+            let w = ids.map(|lane| v[lane]);
+            match (slices, entries) {
+                (Some((x, c, _)), _) => axpy_lanes::<S, F, _, N, SQUARE>(simd, x, c, w, res),
+                (None, IndexBlock::Range(e)) => {
+                    axpy_lanes_at::<F, _, N, SQUARE>(x, e.clone(), c, w, res)
+                }
+                (None, IndexBlock::Selected(e)) => {
+                    axpy_lanes_at::<F, _, N, SQUARE>(x, e.iter().map(selected), c, w, res)
+                }
+            }
+        }
+    }
+    rest
+}
+
+/// Which way a product is cut into blocks, and with them split between the
+/// threads.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BlockAxis {
+    /// Blocks of lanes, each read whole: for lanes too short to be worth
+    /// cutting.
+    Lanes,
+    /// Blocks of entries, of every lane: for long lanes.
+    Entries,
+}
+
+/// A matrix-vector product with `X - center`, set up along the lanes of
+/// `X`: its columns if they are contiguous, its rows otherwise.
+///
+/// In terms of lanes there are only two products. Along the lanes, every
+/// lane is reduced to a dot product with the vector: that is `rmatvec` when
+/// the lanes are columns and `matvec` when they are rows. Across them, the
+/// lanes are added up, each times its entry of the vector: `matvec` for
+/// columns, `rmatvec` for rows. Both take four lanes at a time, so that one
+/// pass over the vector they share serves four lanes.
+///
+/// Either product can be cut into blocks along either axis
+/// ([`BlockAxis`]), and the shape decides: long lanes are cut into blocks of
+/// entries, so that the threads each get a long stretch of every lane;
+/// short ones are kept whole and split as lanes. Along one axis the blocks
+/// own disjoint parts of the result (the lanes of the dot products, the
+/// entries of the sum across), along the other they all add to the whole
+/// of it.
+///
+/// (`'x` is the lifetime of the view of `X`, `'a` that of the other arrays:
+/// views are invariant in their lifetime, so the two cannot be merged.)
+#[derive(Clone, Copy)]
+struct Product<'x, 'a, F> {
+    /// `X`, or its transpose when the rows of `X` are its lanes: the lanes
+    /// are the columns of this view.
+    a: ArrayView2<'x, F>,
+    lanes_are_columns: bool,
+    center: Option<&'x [F]>,
+    v: &'a [F],
+    /// The selected lanes and the selected entries of each (`None` for
+    /// all), and how many they are.
+    lanes: Option<&'a [i32]>,
+    entries: Option<&'a [i32]>,
+    n_lanes: usize,
+    n_entries: usize,
+    /// The blocks, of the selected lanes or of the selected entries.
+    axis: BlockAxis,
+    blocks: Blocks,
+    /// The number of threads to use: one when the product is small.
+    n_workers: usize,
+}
+
+impl<'x, 'a, F: SimdFloat> Product<'x, 'a, F> {
+    fn new(
+        x: Centered<'x, F>,
+        v: &'a [F],
+        rows: Option<&'a [i32]>,
+        cols: Option<&'a [i32]>,
+    ) -> Self {
+        let lanes_are_columns = x.col_contiguous();
+        let n_rows = rows.map_or(x.nrows(), |r| r.len());
+        let n_cols = cols.map_or(x.ncols(), |c| c.len());
+        let (a, lanes, entries, n_lanes, n_entries) = if lanes_are_columns {
+            (x.x, cols, rows, n_cols, n_rows)
+        } else {
+            (x.x.reversed_axes(), rows, cols, n_rows, n_cols)
+        };
+        let threads = if n_rows * n_cols > PARALLEL_MIN_WORK {
+            rayon::current_num_threads()
         } else {
             1
-        }
-    }
-}
-
-/// One selected column of a column-contiguous `X` as the matrix-vector
-/// kernels read it: its data, its center and its entry of `v`.
-#[derive(Clone, Copy)]
-struct Column<'a, F> {
-    x: &'a [F],
-    mu: F,
-    vj: F,
-}
-
-impl<'x, F: Float> Centered<'x, F> {
-    /// The `cj`-th selected column of a column-contiguous `X`, with its
-    /// entry of `v`; `v` has an entry per column of `X`.
-    #[inline(always)]
-    fn selected_column(&self, cols: Option<&[i32]>, cj: usize, v: &[F]) -> Column<'x, F> {
-        let j = select(cols, cj);
-        Column {
-            x: self.column_slice(j),
-            mu: self.center_of(j),
-            vj: v[j],
-        }
-    }
-}
-
-/// `out[Cj] += sum_{Ci in block} (X - center)[rows[Ci], cols[Cj]] * v[rows[Ci]]`
-/// for one row block, as the operation `pulp` dispatches.
-struct RmatvecBlock<'x, 'v, 'o, F> {
-    x: Centered<'x, F>,
-    v: &'v [F],
-    shape: MatvecShape<'v>,
-    block: Range<usize>,
-    out: &'o mut [F],
-}
-
-impl<F: SimdFloat> WithSimd for RmatvecBlock<'_, '_, '_, F> {
-    type Output = ();
-
-    #[inline(always)]
-    fn with_simd<S: Simd>(self, simd: S) {
-        let RmatvecBlock {
-            x,
-            v,
-            shape,
-            block,
-            out,
-        } = self;
-        // SAFETY (all unchecked loads below): `rows`, `cols` and the lengths
-        // of `v` and `center` were checked at the Python boundary.
-        if shape.col_contiguous {
-            // One (centered) dot product per column; a column over all rows
-            // is vectorised.
-            for (cj, o) in out.iter_mut().enumerate() {
-                let j = select(shape.cols, cj);
-                let mu = x.center_of(j);
-                let column = x.column_slice(j);
-                *o += match shape.rows {
-                    None => centered_dot(simd, &column[block.clone()], mu, &v[block.clone()]),
-                    Some(rows) => {
-                        let mut sum = F::default();
-                        for &i in &rows[block.clone()] {
-                            let i = i as usize;
-                            sum += (unsafe { *column.get_unchecked(i) } - mu)
-                                * unsafe { *v.get_unchecked(i) };
-                        }
-                        sum
-                    }
-                };
-            }
+        };
+        let (axis, blocks) = if n_entries >= threads * ENTRY_BLOCK {
+            (BlockAxis::Entries, Blocks::new(0..n_entries, ENTRY_BLOCK))
         } else {
-            // Scale each row by its v entry and add it to out; a contiguous
-            // row over all columns is vectorised.
-            let center = x.center_vec();
-            for ci in block {
-                let i = select(shape.rows, ci);
-                let vi = unsafe { *v.get_unchecked(i) };
-                let row = x.x.row(i);
-                match (shape.cols, row.as_slice()) {
-                    (None, Some(row)) => centered_axpy_vc(simd, row, &center, vi, out),
-                    _ => {
-                        for (cj, o) in out.iter_mut().enumerate() {
-                            let j = select(shape.cols, cj);
-                            *o += (unsafe { *row.uget(j) } - unsafe { *center.get_unchecked(j) })
-                                * vi;
-                        }
-                    }
-                }
-            }
+            // Several blocks per thread, each a whole number of groups of
+            // four lanes, so that the grouping does not depend on the
+            // number of threads.
+            let per_thread = if threads > 1 { 4 * threads } else { 1 };
+            let step = n_lanes.div_ceil(per_thread).next_multiple_of(4);
+            let step = step.clamp(4, LANE_BLOCK);
+            (BlockAxis::Lanes, Blocks::new(0..n_lanes, step))
+        };
+        Self {
+            a,
+            lanes_are_columns,
+            center: x.center,
+            v,
+            lanes,
+            entries,
+            n_lanes,
+            n_entries,
+            axis,
+            blocks,
+            n_workers: blocks.len().clamp(1, threads),
         }
     }
-}
 
-/// `out = (X - center)[rows, cols].T @ v[rows]`; `out` has `n_cols` zeroed
-/// entries. The row blocks are split statically between the workers, each
-/// accumulating its blocks' sums into its own copy of `out`.
-pub fn rmatvec<F: SimdFloat>(
-    x: Centered<'_, F>,
-    v: &[F],
-    rows: Option<&[i32]>,
-    cols: Option<&[i32]>,
-    out: &mut [F],
-) {
-    let shape = MatvecShape::new(x, rows, cols);
-    let arch = Arch::new();
-    let n_workers = shape.n_workers();
-    partial_sums(n_workers, out, |w, out| {
-        // Each row block is summed into its own buffer first, like the C++
-        // (which added it to the shared result atomically): the two-level
-        // sum keeps the rounding error of a long row range small.
-        let mut local = vec![F::default(); out.len()];
-        for block in shape.blocks.part(w, n_workers).iter() {
-            local.fill(F::default());
-            arch.dispatch(RmatvecBlock {
-                x,
-                v,
-                shape,
-                block,
-                out: &mut local,
+    /// The product: the dot products along the lanes if `dot`, the sum
+    /// across them otherwise, with the centered entries squared first if
+    /// `SQUARE`. `out` is zeroed and has an entry per lane for the dot
+    /// products, per entry otherwise.
+    fn run<const SQUARE: bool>(&self, dot: bool, out: &mut [F]) {
+        let arch = Arch::new();
+        let block = |block: Range<usize>, res: &mut [F]| {
+            let (lanes, entries) = match self.axis {
+                BlockAxis::Lanes => (block, 0..self.n_entries),
+                BlockAxis::Entries => (0..self.n_lanes, block),
+            };
+            arch.dispatch(LaneBlock::<F, SQUARE> {
+                product: self,
+                lanes: IndexBlock::new(self.lanes, lanes),
+                entries: IndexBlock::new(self.entries, entries),
+                dot,
+                res,
+            })
+        };
+        let n_workers = self.n_workers;
+        if dot == (self.axis == BlockAxis::Lanes) {
+            // Every block owns its slice of `out`: the blocks are simply
+            // split between the threads.
+            let blocks = self.blocks.par_iter();
+            let out_blocks = out.par_chunks_mut(self.blocks.step());
+            for_each(blocks.zip(out_blocks), n_workers > 1, |(b, out)| {
+                block(b, out)
             });
-            for (o, &l) in out.iter_mut().zip(&local) {
-                *o += l;
-            }
-        }
-    });
-}
-
-/// `out[Ci] = sum_Cj (X - center)[rows[Ci], cols[Cj]] * v[cols[Cj]]` for
-/// one row block (`out` is that block's slice), as the operation `pulp`
-/// dispatches.
-struct MatvecBlock<'x, 'v, 'o, F> {
-    x: Centered<'x, F>,
-    v: &'v [F],
-    shape: MatvecShape<'v>,
-    block: Range<usize>,
-    out: &'o mut [F],
-}
-
-impl<F: SimdFloat> WithSimd for MatvecBlock<'_, '_, '_, F> {
-    type Output = ();
-
-    #[inline(always)]
-    fn with_simd<S: Simd>(self, simd: S) {
-        let MatvecBlock {
-            x,
-            v,
-            shape,
-            block,
-            out,
-        } = self;
-        // SAFETY (all unchecked loads below): as in `RmatvecBlock`.
-        if shape.col_contiguous {
-            let column = |cj: usize| x.selected_column(shape.cols, cj, v);
-            match shape.rows {
-                // Add the columns to out, four at a time where possible.
-                None => {
-                    let mut cj = 0;
-                    while cj + 4 <= shape.n_cols {
-                        let cols: [Column<F>; 4] = std::array::from_fn(|t| column(cj + t));
-                        let xs = cols.map(|c| &c.x[block.clone()]);
-                        centered_axpy4(simd, xs, cols.map(|c| c.mu), cols.map(|c| c.vj), out);
-                        cj += 4;
-                    }
-                    for cj in cj..shape.n_cols {
-                        let c = column(cj);
-                        centered_axpy(simd, &c.x[block.clone()], c.mu, c.vj, out);
-                    }
-                }
-                Some(rows) => {
-                    for cj in 0..shape.n_cols {
-                        let c = column(cj);
-                        for (&i, o) in rows[block.clone()].iter().zip(out.iter_mut()) {
-                            let i = i as usize;
-                            *o += (unsafe { *c.x.get_unchecked(i) } - c.mu) * c.vj;
-                        }
-                    }
-                }
-            }
         } else {
-            // One (centered) dot product per row; a contiguous row over all
-            // columns is vectorised.
-            let center = x.center_vec();
-            for (ci, o) in block.zip(out.iter_mut()) {
-                let i = select(shape.rows, ci);
-                let row = x.x.row(i);
-                *o = match (shape.cols, row.as_slice()) {
-                    // `v` may be longer than a row; the dot product needs
-                    // all three slices of the same length
-                    (None, Some(row)) => centered_dot_vc(simd, row, &center, &v[..row.len()]),
-                    _ => {
-                        let mut sum = F::default();
-                        for cj in 0..shape.n_cols {
-                            let j = select(shape.cols, cj);
-                            sum += (unsafe { *row.uget(j) } - unsafe { *center.get_unchecked(j) })
-                                * unsafe { *v.get_unchecked(j) };
-                        }
-                        sum
+            // Every block adds to the whole of `out`: the blocks are split
+            // statically between the workers, each accumulating into its
+            // own copy of `out`.
+            partial_sums(n_workers, out, |w, out| {
+                // Each block is summed into its own buffer first, like the
+                // C++ (which added it to the shared result atomically): the
+                // two-level sum keeps the rounding error of a long range
+                // small.
+                let mut local = vec![F::default(); out.len()];
+                for b in self.blocks.part(w, n_workers).iter() {
+                    local.fill(F::default());
+                    block(b, &mut local);
+                    for (o, &l) in out.iter_mut().zip(&local) {
+                        *o += l;
                     }
-                };
-            }
+                }
+            });
         }
+    }
+
+    /// `out[rows] = (X - center)[rows, cols] @ v[cols]`.
+    fn matvec(&self, out: &mut [F]) {
+        self.run::<false>(!self.lanes_are_columns, out)
+    }
+
+    /// `out[cols] = (X - center)[rows, cols].T @ v[rows]`, the centered
+    /// entries squared first if `SQUARE`.
+    fn rmatvec<const SQUARE: bool>(&self, out: &mut [F]) {
+        self.run::<SQUARE>(self.lanes_are_columns, out)
     }
 }
 
 /// `out = (X - center)[rows, cols] @ v[cols]`; `out` has `n_rows` zeroed
-/// entries. Every row block owns its slice of `out`, so the blocks are
-/// simply split between the threads.
+/// entries, `v` an entry per column of `X`. `None` selects all rows or
+/// columns; the indices have been checked against the shape of `X`.
 pub fn matvec<F: SimdFloat>(
     x: Centered<'_, F>,
     v: &[F],
@@ -691,48 +770,36 @@ pub fn matvec<F: SimdFloat>(
     cols: Option<&[i32]>,
     out: &mut [F],
 ) {
-    let shape = MatvecShape::new(x, rows, cols);
-    let arch = Arch::new();
-    let run = |(block, out): (Range<usize>, &mut [F])| {
-        arch.dispatch(MatvecBlock {
-            x,
-            v,
-            shape,
-            block,
-            out,
-        })
-    };
-    let out_blocks = shape.blocks.step();
-    if shape.n_workers() > 1 {
-        shape
-            .blocks
-            .par_iter()
-            .zip(out.par_chunks_mut(out_blocks))
-            .for_each(run);
-    } else {
-        shape
-            .blocks
-            .iter()
-            .zip(out.chunks_mut(out_blocks))
-            .for_each(run);
-    }
+    Product::new(x, v, rows, cols).matvec(out)
+}
+
+/// `out = (X - center)[rows, cols].T @ v[rows]`; `out` has `n_cols` zeroed
+/// entries, `v` an entry per row of `X`. `None` selects all rows or
+/// columns; the indices have been checked against the shape of `X`.
+pub fn rmatvec<F: SimdFloat>(
+    x: Centered<'_, F>,
+    v: &[F],
+    rows: Option<&[i32]>,
+    cols: Option<&[i32]>,
+    out: &mut [F],
+) {
+    Product::new(x, v, rows, cols).rmatvec::<false>(out)
 }
 
 /// `out[j] = sum_i weights[i] * (X[i, j] - shift[j])**2` over the first
 /// `weights.len()` rows of `X`; `out` and `shift` have one entry per
-/// column of `X`, `weights` at most one per row.
-pub fn transpose_square_dot_weights<F: Float>(x: Centered<'_, F>, weights: &[F], out: &mut [F]) {
-    out.par_iter_mut().enumerate().for_each(|(j, out)| {
-        let shift = x.center_of(j);
-        let column = x.x.column(j);
-        let mut sum = F::default();
-        for (i, &w) in weights.iter().enumerate() {
-            // SAFETY: `i < weights.len() <= x.nrows()` and `j < out.len() == x.ncols()`.
-            let centred = unsafe { *column.uget(i) } - shift;
-            sum += w * centred * centred;
-        }
-        *out = sum;
-    });
+/// column of `X`, `weights` at most one per row. This is `rmatvec` with the
+/// centered entries squared.
+pub fn transpose_square_dot_weights<F: SimdFloat>(
+    x: Centered<'_, F>,
+    weights: &[F],
+    out: &mut [F],
+) {
+    let x = Centered {
+        x: x.x.slice_move(s![..weights.len(), ..]),
+        center: x.center,
+    };
+    Product::new(x, weights, None, None).rmatvec::<true>(out)
 }
 
 #[cfg(test)]
@@ -882,7 +949,7 @@ mod tests {
     #[test]
     fn matvec_kernels_match_reference() {
         let mut rng = Rng::new(12);
-        for &(n, m) in &[(5000usize, 30usize), (300, 9), (2500, 257)] {
+        for &(n, m) in &[(5000usize, 30usize), (300, 9), (2500, 257), (40000, 6)] {
             let data = Array2::from_shape_vec((n, m), rng.values(n * m, 5.0)).unwrap();
             // `v` may be longer than the axis it is multiplied with (the
             // bindings only require "at least"): the extra entries are unused.
@@ -934,29 +1001,35 @@ mod tests {
     #[test]
     fn transpose_square_dot_weights_matches_reference() {
         let mut rng = Rng::new(13);
-        let (n, m) = (700, 11);
-        let data = Array2::from_shape_vec((n, m), rng.values(n * m, 2.0)).unwrap();
-        let w = rng.values(n, 1.0);
-        let shift = rng.values(m, 2.0);
-        let expected: Vec<f64> = (0..m)
-            .map(|j| {
-                (0..n)
-                    .map(|i| w[i] * (data[[i, j]] - shift[j]).powi(2))
-                    .sum()
-            })
-            .collect();
-        for (name, arr) in layouts(&data) {
-            let x = view(name, &arr);
-            let mut out = vec![0.0; m];
-            transpose_square_dot_weights(
-                Centered {
-                    x,
+        // (n, m, weights): small, with weights for the first rows only, tall
+        // enough for blocks of entries, and wide
+        for &(n, m, n_w) in &[
+            (700usize, 11usize, 700usize),
+            (700, 11, 650),
+            (30000, 5, 30000),
+            (300, 450, 300),
+        ] {
+            let data = Array2::from_shape_vec((n, m), rng.values(n * m, 2.0)).unwrap();
+            let w = rng.values(n_w, 1.0);
+            let shift = rng.values(m, 2.0);
+            let expected: Vec<f64> = (0..m)
+                .map(|j| {
+                    (0..n_w)
+                        .map(|i| w[i] * (data[[i, j]] - shift[j]).powi(2))
+                        .sum()
+                })
+                .collect();
+            for (name, arr) in layouts(&data) {
+                let x = Centered {
+                    x: view(name, &arr),
                     center: Some(&shift),
-                },
-                &w,
-                &mut out,
-            );
-            assert_close(&out, &expected, 1e-12, &format!("tsdw {name}"));
+                };
+                for threads in THREADS {
+                    let mut out = vec![0.0; m];
+                    with_threads(threads, || transpose_square_dot_weights(x, &w, &mut out));
+                    assert_close(&out, &expected, 1e-12, &format!("tsdw {name} {n}x{m}"));
+                }
+            }
         }
     }
 }
