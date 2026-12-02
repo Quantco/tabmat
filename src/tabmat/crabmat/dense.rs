@@ -12,7 +12,6 @@
 //! like the categorical ones; the sandwich and the sums of squares return a
 //! new array.
 
-use numpy::ndarray::Array2;
 use numpy::{IntoPyArray, PyReadonlyArray2, PyUntypedArrayMethods};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -64,10 +63,7 @@ fn sandwich_of<'py, F: PyFloat + SimdFloat>(
         x: x.as_array(),
         center: center.as_deref(),
     };
-    let out_m = cols.len(m);
-    let mut out = vec![F::default(); out_m * out_m];
-    py.detach(|| kernels::sandwich(x, &d, rows, cols, &mut out))?;
-    let out = Array2::from_shape_vec((out_m, out_m), out).expect("out is square");
+    let out = py.detach(|| kernels::sandwich(x, &d, rows, cols))?;
     Ok(out.into_pyarray(py).into_any())
 }
 
@@ -161,7 +157,7 @@ fn product<'py, F: PyFloat + SimdFloat, const TRANSPOSE: bool>(
 /// `sum_i weights[i] * (x[i, :] - shift)**2` as a new array of `x.shape[1]`
 /// entries.
 #[pyfunction]
-fn transpose_square_dot_weights<'py>(
+fn weighted_square_sums<'py>(
     py: Python<'py>,
     x: &Bound<'py, PyAny>,
     weights: &Bound<'py, PyAny>,
@@ -185,7 +181,7 @@ fn sums_of_squares<'py, F: PyFloat + SimdFloat>(
         center: Some(&shift),
     };
     let mut out = vec![F::default(); m];
-    py.detach(|| kernels::transpose_square_dot_weights(x, &weights, &mut out));
+    py.detach(|| kernels::weighted_square_sums(x, &weights, &mut out));
     Ok(out.into_pyarray(py).into_any())
 }
 
@@ -195,6 +191,6 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(sandwich, m)?)?;
     m.add_function(wrap_pyfunction!(matvec, m)?)?;
     m.add_function(wrap_pyfunction!(transpose_matvec, m)?)?;
-    m.add_function(wrap_pyfunction!(transpose_square_dot_weights, m)?)?;
+    m.add_function(wrap_pyfunction!(weighted_square_sums, m)?)?;
     Ok(())
 }
