@@ -23,7 +23,7 @@
 use rayon::prelude::*;
 
 use super::{
-    category_column, check_indices, row_partials, Float, IndexError, Selection, PARALLEL_MIN_ROWS,
+    category_column, check_indices, row_partials, Float, IndexError, Indices, PARALLEL_MIN_ROWS,
     VALIDATE_CHUNK,
 };
 
@@ -37,11 +37,17 @@ pub fn col_mask(cols: &[i32], n_cols: usize) -> Result<Vec<bool>, IndexError> {
     Ok(mask)
 }
 
-/// The column mask of a selection, `None` for all columns.
-fn col_mask_of(cols: Selection<'_>, n_cols: usize) -> Result<Option<Vec<bool>>, IndexError> {
+/// The mask of the columns `cols`, `None` for all columns.
+fn col_mask_of(cols: Indices<'_>, n_cols: usize) -> Result<Option<Vec<bool>>, IndexError> {
     match cols {
-        Selection::All => Ok(None),
-        Selection::Subset(cols) => col_mask(cols, n_cols).map(Some),
+        Indices::Range { start: 0, end } if end == n_cols => Ok(None),
+        Indices::Range { start, end } => {
+            cols.check(n_cols, "column")?;
+            let mut mask = vec![false; n_cols];
+            mask[start..end].fill(true);
+            Ok(Some(mask))
+        }
+        Indices::Listed(cols) => col_mask(cols, n_cols).map(Some),
     }
 }
 
@@ -91,8 +97,8 @@ pub fn transpose_matvec<F: Float, const MAY_SKIP: bool>(
     indices: &[i32],
     other: &[F],
     out: &mut [F],
-    rows: Selection<'_>,
-    cols: Selection<'_>,
+    rows: Indices<'_>,
+    cols: Indices<'_>,
     drop_first: bool,
 ) -> Result<(), IndexError> {
     let n_cols = out.len();
@@ -100,14 +106,18 @@ pub fn transpose_matvec<F: Float, const MAY_SKIP: bool>(
     let mask = mask.as_deref();
 
     match rows {
-        Selection::All => row_partials(indices.len(), out, |r, out| {
-            let other = other
-                .get(r.clone())
-                .ok_or(IndexError::new("row", other.len()))?;
-            let gathered = indices[r].iter().zip(other).map(Ok);
-            scatter::<F, MAY_SKIP>(gathered, &mut out[..n_cols], drop_first, mask)
-        }),
-        Selection::Subset(rows) => {
+        Indices::Range { start, end } => {
+            rows.check(indices.len(), "row")?;
+            row_partials(end - start, out, |r, out| {
+                let r = start + r.start..start + r.end;
+                let other = other
+                    .get(r.clone())
+                    .ok_or(IndexError::new("row", other.len()))?;
+                let gathered = indices[r].iter().zip(other).map(Ok);
+                scatter::<F, MAY_SKIP>(gathered, &mut out[..n_cols], drop_first, mask)
+            })
+        }
+        Indices::Listed(rows) => {
             let n_rows = indices.len().min(other.len());
             let row = IndexError::new("row", n_rows);
             row_partials(rows.len(), out, |r, out| {
@@ -135,7 +145,7 @@ pub fn matvec<F: Float, const MAY_SKIP: bool>(
     indices: &[i32],
     other: &[F],
     out: &mut [F],
-    cols: Selection<'_>,
+    cols: Indices<'_>,
     drop_first: bool,
 ) -> Result<(), IndexError> {
     let n_cols = other.len();
@@ -291,8 +301,8 @@ mod tests {
                                     &indices,
                                     &other,
                                     &mut t,
-                                    Selection::Subset(&rows),
-                                    Selection::Subset(&cols),
+                                    Indices::Listed(&rows),
+                                    Indices::Listed(&cols),
                                     true,
                                 )
                                 .unwrap();
@@ -300,7 +310,7 @@ mod tests {
                                     &indices,
                                     &v_cols,
                                     &mut m,
-                                    Selection::Subset(&cols),
+                                    Indices::Listed(&cols),
                                     true,
                                 )
                                 .unwrap();
@@ -308,8 +318,8 @@ mod tests {
                                     &indices,
                                     &other,
                                     &mut s,
-                                    Selection::Subset(&rows),
-                                    Selection::All,
+                                    Indices::Listed(&rows),
+                                    Indices::all(n_cols),
                                     true,
                                 )
                                 .unwrap();
@@ -318,8 +328,8 @@ mod tests {
                                     &indices,
                                     &other,
                                     &mut t,
-                                    Selection::All,
-                                    Selection::All,
+                                    Indices::all(n),
+                                    Indices::all(n_cols),
                                     false,
                                 )
                                 .unwrap();
@@ -327,7 +337,7 @@ mod tests {
                                     &indices,
                                     &v_cols,
                                     &mut m,
-                                    Selection::All,
+                                    Indices::all(n_cols),
                                     false,
                                 )
                                 .unwrap();
@@ -335,8 +345,8 @@ mod tests {
                                     &indices,
                                     &other,
                                     &mut s,
-                                    Selection::Subset(&rows),
-                                    Selection::All,
+                                    Indices::Listed(&rows),
+                                    Indices::all(n_cols),
                                     false,
                                 )
                                 .unwrap();
@@ -389,9 +399,9 @@ mod tests {
         let indices = [0, 1, 5];
         let v = [1.0; 3];
         let mut out = [0.0; 3];
-        let all = Selection::All;
+        let all = Indices::all(3);
         assert!(transpose_matvec::<f64, false>(&indices, &v, &mut out, all, all, false).is_err());
-        let rows = Selection::Subset(&[0, 7]);
+        let rows = Indices::Listed(&[0, 7]);
         assert!(transpose_matvec::<f64, true>(&indices, &v, &mut out, rows, all, true).is_err());
         assert!(matvec::<f64, false>(&indices, &v, &mut out, all, false).is_err());
         assert!(col_mask(&[0, 3], 3).is_err());

@@ -17,7 +17,7 @@ use crate::boundary::{
     for_float, ro_slice, rw_array, with_dtype, with_may_skip, with_rw_slice, Arg,
 };
 use crate::kernels::categorical as kernels;
-use crate::kernels::Selection;
+use crate::kernels::Indices;
 
 type PyArrayI32<'py> = Bound<'py, PyArray1<i32>>;
 
@@ -49,8 +49,8 @@ fn transpose_matvec<'py>(
         let v = ro_slice(&v);
         let mut out = rw_array::<F>(out, "out")?;
         with_rw_slice(&mut out, |out| {
-            let rows = Selection::unordered(rows.as_deref(), indices.len());
-            let cols = Selection::unordered(cols.as_deref(), out.len());
+            let rows = Indices::unordered(rows.as_deref(), indices.len());
+            let cols = Indices::unordered(cols.as_deref(), out.len());
             py.detach(|| {
                 with_may_skip!(may_skip, MAY_SKIP => kernels::transpose_matvec::<F, MAY_SKIP>(&indices, &v, out, rows, cols, drop_first))
             })
@@ -86,7 +86,7 @@ fn matvec<'py>(
             if out.len() != indices.len() {
                 return Err(PyValueError::new_err("out must have one entry per row of the matrix"));
             }
-            let cols = Selection::unordered(cols.as_deref(), v.len());
+            let cols = Indices::unordered(cols.as_deref(), v.len());
             py.detach(|| {
                 with_may_skip!(may_skip, MAY_SKIP => kernels::matvec::<F, MAY_SKIP>(&indices, &v, out, cols, drop_first))
             })?;
@@ -118,9 +118,9 @@ fn sandwich_categorical<'py>(
         let d = d.extract::<PyReadonlyArray1<F>>()?;
         let d = ro_slice(&d);
         let mut out = vec![F::default(); n_cols];
-        let rows = Selection::unordered(Some(&rows), indices.len());
+        let rows = Indices::unordered(Some(&rows), indices.len());
         py.detach(|| {
-            with_may_skip!(may_skip, MAY_SKIP => kernels::transpose_matvec::<F, MAY_SKIP>(&indices, &d, &mut out, rows, Selection::All, drop_first))
+            with_may_skip!(may_skip, MAY_SKIP => kernels::transpose_matvec::<F, MAY_SKIP>(&indices, &d, &mut out, rows, Indices::all(n_cols), drop_first))
         })?;
         Ok(out.into_pyarray(py).into_any())
     })

@@ -500,61 +500,127 @@ pub const VALIDATE_CHUNK: usize = 1024;
 // Row and column selections
 // ---------------------------------------------------------------------------
 
-/// The rows or columns a product runs over: all of them, or the ones listed
-/// in an index array, in that order.
+/// Indices along an axis of a matrix: a range of it, or the entries an index
+/// array lists, in that order. A kernel takes the rows and columns it runs
+/// over as `Indices` of the whole axis (all of it is the range from 0 to its
+/// length), and its blocks read [`Indices::part`]s of them.
 ///
-/// The kernels match on it once per call, outside their loops, so that the
-/// loop over all entries is a plain sequential walk with no indirection and
-/// no index to check, and only the loop over a subset gathers through the
-/// index array and checks each index against the axis.
+/// The kernels match on it outside their loops, so that the loop over a
+/// range is a plain sequential walk with no indirection and no index to
+/// check, and only the loop over a list gathers through the index array.
 ///
-/// The indices are `i32` because that is what the Python layer holds (it
-/// builds its row and column index arrays as `int32`), so a subset is
+/// The listed indices are `i32` because that is what the Python layer holds
+/// (it builds its row and column index arrays as `int32`), so a list is
 /// borrowed from numpy and not converted; `check` validates it once per
 /// call and the loops turn an index into a position with `Index::as_usize`.
 #[derive(Clone, Copy, Debug)]
-pub enum Selection<'a> {
-    /// Every entry of the axis, in order.
-    All,
+pub enum Indices<'a> {
+    /// The entries `start..end` of the axis, in order.
+    Range { start: usize, end: usize },
     /// The entries listed, in that order.
-    Subset(&'a [i32]),
+    Listed(&'a [i32]),
 }
 
-impl<'a> Selection<'a> {
-    /// The selection an index array stands for along an axis whose order
-    /// does not matter, because it is summed over or only used as a set:
-    /// `None` is every entry, and so is an array with an entry per element
-    /// of the axis, judged by its length alone (the indices are assumed to
-    /// be unique, as in the Cython original).
-    pub fn unordered(subset: Option<&'a [i32]>, axis_len: usize) -> Self {
-        match subset {
-            Some(idx) if idx.len() != axis_len => Selection::Subset(idx),
-            _ => Selection::All,
+impl<'a> Indices<'a> {
+    /// Every entry of an axis of `axis_len` entries.
+    pub fn all(axis_len: usize) -> Self {
+        Indices::Range {
+            start: 0,
+            end: axis_len,
         }
     }
 
-    /// The selection of exactly the entries an index array lists, in its
-    /// order, for an axis along which the order of the result matters: an
-    /// array that lists every entry may still permute them. `None` is every
-    /// entry.
-    pub fn ordered(subset: Option<&'a [i32]>) -> Self {
-        subset.map_or(Selection::All, Selection::Subset)
+    /// The indices an index array stands for along an axis whose order does
+    /// not matter, because it is summed over or only used as a set: `None`
+    /// is every entry, and so is an array with an entry per element of the
+    /// axis, judged by its length alone (the indices are assumed to be
+    /// unique, as in the Cython original).
+    pub fn unordered(listed: Option<&'a [i32]>, axis_len: usize) -> Self {
+        match listed {
+            Some(idx) if idx.len() != axis_len => Indices::Listed(idx),
+            _ => Indices::all(axis_len),
+        }
     }
 
-    /// The number of selected entries of an axis of `axis_len` entries.
-    pub fn len(self, axis_len: usize) -> usize {
+    /// Exactly the entries an index array lists, in its order, for an axis
+    /// along which the order of the result matters: an array that lists
+    /// every entry may still permute them. `None` is every entry.
+    pub fn ordered(listed: Option<&'a [i32]>, axis_len: usize) -> Self {
+        listed.map_or(Indices::all(axis_len), Indices::Listed)
+    }
+
+    /// The number of indices.
+    pub fn len(self) -> usize {
         match self {
-            Selection::All => axis_len,
-            Selection::Subset(idx) => idx.len(),
+            Indices::Range { start, end } => end - start,
+            Indices::Listed(idx) => idx.len(),
         }
     }
 
-    /// Checks that the selection only lists entries of an axis of
-    /// `axis_len` entries; `what` names the axis in the error.
+    /// Checks that the indices are entries of an axis of `axis_len`
+    /// entries; `what` names the axis in the error.
     pub fn check(self, axis_len: usize, what: &'static str) -> Result<(), IndexError> {
         match self {
-            Selection::All => Ok(()),
-            Selection::Subset(idx) => check_indices(idx, axis_len, what),
+            Indices::Range { end, .. } if end <= axis_len => Ok(()),
+            Indices::Range { .. } => Err(IndexError::new(what, axis_len)),
+            Indices::Listed(idx) => check_indices(idx, axis_len, what),
+        }
+    }
+
+    /// The indices at the positions `positions`.
+    pub fn part(self, positions: Range<usize>) -> Self {
+        match self {
+            Indices::Range { start, .. } => Indices::Range {
+                start: start + positions.start,
+                end: start + positions.end,
+            },
+            Indices::Listed(idx) => Indices::Listed(&idx[positions]),
+        }
+    }
+
+    /// The `k`-th index.
+    #[inline(always)]
+    pub fn get(self, k: usize) -> usize {
+        match self {
+            Indices::Range { start, .. } => start + k,
+            Indices::Listed(idx) => idx[k].as_usize(),
+        }
+    }
+
+    /// Packs the centered entries of `lane` at the indices into `dst`:
+    /// `dst[k] = lane[get(k)] - center.at(get(k))`.
+    #[inline(always)]
+    pub fn pack<F: SimdFloat>(
+        self,
+        lane: ArrayView1<'_, F>,
+        center: impl Center<F>,
+        dst: &mut [F],
+    ) {
+        match self {
+            Indices::Range { start, end } => {
+                let center = center.slice(start..end);
+                Zip::indexed(dst)
+                    .and(lane.slice(s![start..end]))
+                    .for_each(|k, dst, &x| *dst = x - center.at(k))
+            }
+            Indices::Listed(idx) => {
+                for (dst, &i) in dst.iter_mut().zip(idx) {
+                    *dst = lane[i.as_usize()] - center.at(i.as_usize());
+                }
+            }
+        }
+    }
+
+    /// The entries of `src` at the indices: borrowed for a range, gathered
+    /// into `buf` for a list.
+    pub fn gather<'b, F: Copy>(self, src: &'b [F], buf: &'b mut Vec<F>) -> &'b [F] {
+        match self {
+            Indices::Range { start, end } => &src[start..end],
+            Indices::Listed(idx) => {
+                buf.clear();
+                buf.extend(idx.iter().map(|&i| src[i.as_usize()]));
+                buf
+            }
         }
     }
 }
@@ -632,7 +698,7 @@ impl<'a, F: Float> Centered<'a, F> {
     /// of `X`. The column is a lane with one center ([`Center`]), or with
     /// none, in which case packing only copies.
     #[inline(always)]
-    pub fn pack_column(&self, col: usize, rows: &IndexBlock<'_>, dst: &mut [F])
+    pub fn pack_column(&self, col: usize, rows: Indices<'_>, dst: &mut [F])
     where
         F: SimdFloat,
     {
@@ -640,78 +706,6 @@ impl<'a, F: Float> Centered<'a, F> {
         match self.center {
             Some(center) => rows.pack(lane, center[col], dst),
             None => rows.pack(lane, (), dst),
-        }
-    }
-}
-
-/// The indices along an axis that one block of a kernel reads: a range, or
-/// a run of the entries of a selection.
-#[derive(Clone, Debug)]
-pub enum IndexBlock<'a> {
-    Range(Range<usize>),
-    Selected(&'a [i32]),
-}
-
-impl<'a> IndexBlock<'a> {
-    /// The indices at the positions `block` of `selection`.
-    pub fn new(selection: Selection<'a>, block: Range<usize>) -> Self {
-        match selection {
-            Selection::All => IndexBlock::Range(block),
-            Selection::Subset(selection) => IndexBlock::Selected(&selection[block]),
-        }
-    }
-
-    /// The number of indices.
-    pub fn len(&self) -> usize {
-        match self {
-            IndexBlock::Range(range) => range.len(),
-            IndexBlock::Selected(selection) => selection.len(),
-        }
-    }
-
-    /// The `k`-th index.
-    #[inline(always)]
-    pub fn get(&self, k: usize) -> usize {
-        match self {
-            IndexBlock::Range(range) => range.start + k,
-            IndexBlock::Selected(selection) => selection[k].as_usize(),
-        }
-    }
-
-    /// Packs the centered entries of `lane` at the indices into `dst`:
-    /// `dst[k] = lane[get(k)] - center.at(get(k))`.
-    #[inline(always)]
-    pub fn pack<F: SimdFloat>(
-        &self,
-        lane: ArrayView1<'_, F>,
-        center: impl Center<F>,
-        dst: &mut [F],
-    ) {
-        match self {
-            IndexBlock::Range(range) => {
-                let center = center.slice(range.clone());
-                Zip::indexed(dst)
-                    .and(lane.slice(s![range.clone()]))
-                    .for_each(|k, dst, &x| *dst = x - center.at(k))
-            }
-            IndexBlock::Selected(selection) => {
-                for (dst, &i) in dst.iter_mut().zip(*selection) {
-                    *dst = lane[i.as_usize()] - center.at(i.as_usize());
-                }
-            }
-        }
-    }
-
-    /// The entries of `src` at the indices: borrowed for a range, gathered
-    /// into `buf` for a selection.
-    pub fn gather<'b, F: Copy>(&self, src: &'b [F], buf: &'b mut Vec<F>) -> &'b [F] {
-        match self {
-            IndexBlock::Range(range) => &src[range.clone()],
-            IndexBlock::Selected(selection) => {
-                buf.clear();
-                buf.extend(selection.iter().map(|&i| src[i.as_usize()]));
-                buf
-            }
         }
     }
 }
@@ -762,7 +756,7 @@ pub fn mirror_lower_triangle<F: Float>(a: ArrayViewMut2<'_, F>) {
 // products) are written as separate stages: a walk over a plan of [`Blocks`],
 // which fixes the order of the blocks and which level of the walk the threads
 // split ([`for_each`]); a packing stage, which makes the dense operand of one
-// block contiguous ([`IndexBlock::pack`]); and the arithmetic kernel,
+// block contiguous ([`Indices::pack`]); and the arithmetic kernel,
 // which only ever sees slices. The order in which the blocks contribute to an
 // entry of the result is fixed by the plan and the split, so the results are
 // deterministic for a given thread count.
@@ -1082,22 +1076,22 @@ mod tests {
     }
 
     #[test]
-    fn unordered_selections_of_every_entry_are_all() {
+    fn unordered_lists_of_every_entry_are_all() {
         let every: &[i32] = &[2, 0, 1];
-        assert!(matches!(Selection::unordered(None, 3), Selection::All));
+        let all = |i: Indices<'_>| matches!(i, Indices::Range { start: 0, end: 3 });
+        assert!(all(Indices::unordered(None, 3)));
+        assert!(all(Indices::unordered(Some(every), 3)));
         assert!(matches!(
-            Selection::unordered(Some(every), 3),
-            Selection::All
+            Indices::unordered(Some(&every[1..]), 3),
+            Indices::Listed([0, 1])
         ));
+        assert!(all(Indices::ordered(None, 3)));
         assert!(matches!(
-            Selection::unordered(Some(&every[1..]), 3),
-            Selection::Subset([0, 1])
+            Indices::ordered(Some(every), 3),
+            Indices::Listed([2, 0, 1])
         ));
-        assert!(matches!(Selection::ordered(None), Selection::All));
-        assert!(matches!(
-            Selection::ordered(Some(every)),
-            Selection::Subset([2, 0, 1])
-        ));
+        assert!(Indices::all(3).check(3, "row").is_ok());
+        assert!(Indices::all(4).check(3, "row").is_err());
     }
 
     #[test]
@@ -1285,17 +1279,14 @@ mod tests {
     }
 
     #[test]
-    fn index_blocks_pack_and_gather() {
+    fn indices_pack_and_gather() {
         let data: Vec<f64> = (0..12).map(|v| v as f64).collect();
         let c_order = ArrayView2::from_shape((4, 3), &data).unwrap();
         let f_order = c_order.t().as_standard_layout().into_owned();
         let center = [1.0, 2.0, 3.0];
-        let selected = IndexBlock::new(Selection::Subset(&[3, 2, 0]), 1..3);
-        let range = IndexBlock::new(Selection::All, 1..3);
-        assert_eq!(
-            (selected.len(), selected.get(0), selected.get(1)),
-            (2, 2, 0)
-        );
+        let listed = Indices::Listed(&[3, 2, 0]).part(1..3);
+        let range = Indices::all(4).part(1..3);
+        assert_eq!((listed.len(), listed.get(0), listed.get(1)), (2, 2, 0));
         assert_eq!((range.len(), range.get(0), range.get(1)), (2, 1, 2));
         for x in [c_order, f_order.t()] {
             let op = Centered {
@@ -1303,17 +1294,17 @@ mod tests {
                 center: Some(&center),
             };
             let mut dst = [0.0; 2];
-            op.pack_column(1, &selected, &mut dst);
+            op.pack_column(1, listed, &mut dst);
             assert_eq!(dst, [7.0 - 2.0, 1.0 - 2.0]);
-            op.pack_column(2, &range, &mut dst);
+            op.pack_column(2, range, &mut dst);
             assert_eq!(dst, [5.0 - 3.0, 8.0 - 3.0]);
             let plain = Centered { x, center: None };
-            plain.pack_column(2, &IndexBlock::new(Selection::All, 2..4), &mut dst);
+            plain.pack_column(2, Indices::all(4).part(2..4), &mut dst);
             assert_eq!(dst, [8.0, 11.0]);
         }
         let mut buf = Vec::new();
         assert_eq!(range.gather(&data, &mut buf), &[1.0, 2.0]);
-        assert_eq!(selected.gather(&data, &mut buf), &[2.0, 0.0]);
+        assert_eq!(listed.gather(&data, &mut buf), &[2.0, 0.0]);
     }
 
     #[test]

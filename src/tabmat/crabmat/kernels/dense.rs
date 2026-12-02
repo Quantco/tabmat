@@ -6,7 +6,7 @@
 //!
 //! `X` is any `ndarray` view, read in place (C order, Fortran order or
 //! strided), of `float32` or `float64`, with optional row and column subsets
-//! ([`Selection`]) and an optional per-column center that is subtracted as
+//! ([`Indices`]) and an optional per-column center that is subtracted as
 //! the data is read ([`Centered`]). The SIMD code is written against the
 //! `pulp` crate, which picks the instruction set at run time. Results depend
 //! on the number of threads but not on their timing.
@@ -32,8 +32,7 @@ use rayon::prelude::*;
 
 use super::{
     axpy_lanes, axpy_lanes_at, dot_lanes, dot_lanes_at, for_each, mirror_lower_triangle,
-    partial_sums, unzip, Blocks, Center, Centered, Float, Index, IndexBlock, IndexError, Selection,
-    SimdFloat,
+    partial_sums, unzip, Blocks, Center, Centered, Float, Index, IndexError, Indices, SimdFloat,
 };
 
 // ---------------------------------------------------------------------------
@@ -256,8 +255,8 @@ impl<F: SimdFloat> TriangleBlock<'_, F> {
 struct Sandwich<'x, 'a, F> {
     x: Centered<'x, F>,
     d: &'a [F],
-    rows: Selection<'a>,
-    cols: Selection<'a>,
+    rows: Indices<'a>,
+    cols: Indices<'a>,
     n_cols: usize,
     x_row_blocks: Blocks,
     out_col_blocks: Blocks,
@@ -328,7 +327,9 @@ impl<F: SimdFloat> Sandwich<'_, '_, F> {
     /// avoid that but slows wide products down; it was left out until there
     /// are timings on x86 to choose a threshold from.
     fn reads_x_in_place(&self) -> bool {
-        matches!(self.rows, Selection::All) && self.x.center.is_none() && self.x.col_contiguous()
+        matches!(self.rows, Indices::Range { .. })
+            && self.x.center.is_none()
+            && self.x.col_contiguous()
     }
 
     /// The walk of the sandwich over the blocks `x_row_blocks` of rows of
@@ -354,7 +355,7 @@ impl<F: SimdFloat> Sandwich<'_, '_, F> {
         mut out: ArrayViewMut2<'_, F>,
     ) {
         let Self { x, d, n_cols, .. } = *self;
-        let cols = IndexBlock::new(self.cols, 0..n_cols);
+        let cols = self.cols;
         let in_place = self.reads_x_in_place();
         let max_len = x_row_blocks.step().min(x_row_blocks.len_indices());
         let mut l_buf = vec![F::default(); if in_place { 0 } else { n_cols * max_len }];
@@ -362,17 +363,18 @@ impl<F: SimdFloat> Sandwich<'_, '_, F> {
         let mut d_buf = Vec::new();
         for x_rows in x_row_blocks.iter() {
             let len = x_rows.len();
-            let rows = IndexBlock::new(self.rows, x_rows.clone());
+            let rows = self.rows.part(x_rows);
             // The columns as a slice of slices, which a packed panel and
             // one borrowed from `X` both are: a pointer per column for a
             // block of up to `X_ROW_BLOCK` entries of it.
-            let l: Vec<&[F]> = if in_place {
-                let column = |j: usize| &x.column_slice(cols.get(j))[x_rows.clone()];
-                (0..n_cols).map(column).collect()
-            } else {
-                pack_columns(&mut l_buf, len, n_cols, parallel, |j, column| {
-                    x.pack_column(cols.get(j), &rows, column)
-                })
+            let l: Vec<&[F]> = match rows {
+                Indices::Range { start, end } if in_place => {
+                    let column = |j: usize| &x.column_slice(cols.get(j))[start..end];
+                    (0..n_cols).map(column).collect()
+                }
+                _ => pack_columns(&mut l_buf, len, n_cols, parallel, |j, column| {
+                    x.pack_column(cols.get(j), rows, column)
+                }),
             };
             let d = rows.gather(d, &mut d_buf);
             for out_cols in self.out_col_blocks.iter() {
@@ -411,13 +413,13 @@ impl<F: SimdFloat> Sandwich<'_, '_, F> {
 pub fn sandwich<F: SimdFloat>(
     x: Centered<'_, F>,
     d: &[F],
-    rows: Selection<'_>,
-    cols: Selection<'_>,
+    rows: Indices<'_>,
+    cols: Indices<'_>,
 ) -> Result<Array2<F>, IndexError> {
     assert_eq!(d.len(), x.nrows(), "d has an entry per row of X");
     rows.check(x.nrows(), "row")?;
     cols.check(x.ncols(), "column")?;
-    let (n_rows, n_cols) = (rows.len(x.nrows()), cols.len(x.ncols()));
+    let (n_rows, n_cols) = (rows.len(), cols.len());
     let mut out = Array2::from_elem((n_cols, n_cols), F::default());
     if n_rows == 0 || n_cols == 0 {
         return Ok(out);
@@ -508,8 +510,8 @@ enum Reduce {
 /// at run time.
 struct LaneBlock<'p, 'x, 'a, F> {
     product: &'p Product<'x, 'a, F>,
-    lanes: IndexBlock<'a>,
-    entries: IndexBlock<'a>,
+    lanes: Indices<'a>,
+    entries: Indices<'a>,
     square: bool,
     res: &'p mut [F],
 }
@@ -574,7 +576,7 @@ impl<F: SimdFloat> LaneBlock<'_, '_, '_, F> {
         positions: Range<usize>,
     ) -> Range<usize> {
         let (a, v) = (self.product.a, self.product.v);
-        let (lanes, entries, res) = (&self.lanes, &self.entries, &mut *self.res);
+        let (lanes, entries, res) = (self.lanes, self.entries, &mut *self.res);
         let (groups, rest) = whole_steps(positions, N);
         for p in groups {
             let ids: [usize; N] = std::array::from_fn(|t| lanes.get(p + t));
@@ -583,9 +585,9 @@ impl<F: SimdFloat> LaneBlock<'_, '_, '_, F> {
             // The entries as slices, where they are a contiguous range in `X`
             // (the lanes all have the same stride).
             let slices = match entries {
-                IndexBlock::Range(e) if x[0].to_slice().is_some() => {
-                    let x = x.map(|x| &x.to_slice().expect("lanes have one stride")[e.clone()]);
-                    Some((x, c.map(|c| c.slice(e.clone())), e.clone()))
+                Indices::Range { start, end } if x[0].to_slice().is_some() => {
+                    let x = x.map(|x| &x.to_slice().expect("lanes have one stride")[start..end]);
+                    Some((x, c.map(|c| c.slice(start..end)), start..end))
                 }
                 _ => None,
             };
@@ -593,10 +595,10 @@ impl<F: SimdFloat> LaneBlock<'_, '_, '_, F> {
             if DOT {
                 let sums = match (slices, entries) {
                     (Some((x, c, e)), _) => dot_lanes::<S, F, _, N, SQUARE>(simd, x, c, &v[e]),
-                    (None, IndexBlock::Range(e)) => {
-                        dot_lanes_at::<F, _, N, SQUARE>(x, e.clone(), c, v)
+                    (None, Indices::Range { start, end }) => {
+                        dot_lanes_at::<F, _, N, SQUARE>(x, start..end, c, v)
                     }
-                    (None, IndexBlock::Selected(e)) => {
+                    (None, Indices::Listed(e)) => {
                         dot_lanes_at::<F, _, N, SQUARE>(x, e.iter().map(selected), c, v)
                     }
                 };
@@ -607,10 +609,10 @@ impl<F: SimdFloat> LaneBlock<'_, '_, '_, F> {
                 let w = ids.map(|lane| v[lane]);
                 match (slices, entries) {
                     (Some((x, c, _)), _) => axpy_lanes::<S, F, _, N, SQUARE>(simd, x, c, w, res),
-                    (None, IndexBlock::Range(e)) => {
-                        axpy_lanes_at::<F, _, N, SQUARE>(x, e.clone(), c, w, res)
+                    (None, Indices::Range { start, end }) => {
+                        axpy_lanes_at::<F, _, N, SQUARE>(x, start..end, c, w, res)
                     }
-                    (None, IndexBlock::Selected(e)) => {
+                    (None, Indices::Listed(e)) => {
                         axpy_lanes_at::<F, _, N, SQUARE>(x, e.iter().map(selected), c, w, res)
                     }
                 }
@@ -695,10 +697,10 @@ struct Product<'x, 'a, F> {
     a: ArrayView2<'x, F>,
     centers: LaneCenters<'x, F>,
     v: &'a [F],
-    /// The selected lanes and the selected entries of each (`None` for
-    /// all), and how many they are.
-    lanes: Selection<'a>,
-    entries: Selection<'a>,
+    /// The selected lanes and the selected entries of each, and how many
+    /// they are.
+    lanes: Indices<'a>,
+    entries: Indices<'a>,
     n_lanes: usize,
     n_entries: usize,
     /// How the lanes are reduced.
@@ -711,13 +713,7 @@ struct Product<'x, 'a, F> {
 }
 
 impl<'x, 'a, F: SimdFloat> Product<'x, 'a, F> {
-    fn new(
-        x: Centered<'x, F>,
-        v: &'a [F],
-        rows: Selection<'a>,
-        cols: Selection<'a>,
-        per: Per,
-    ) -> Self {
+    fn new(x: Centered<'x, F>, v: &'a [F], rows: Indices<'a>, cols: Indices<'a>, per: Per) -> Self {
         let lanes_are_columns = x.col_contiguous();
         // A number per lane is a dot product along it; a number per entry
         // is the sum across the lanes.
@@ -726,7 +722,7 @@ impl<'x, 'a, F: SimdFloat> Product<'x, 'a, F> {
         } else {
             Reduce::AcrossLanes
         };
-        let (n_rows, n_cols) = (rows.len(x.nrows()), cols.len(x.ncols()));
+        let (n_rows, n_cols) = (rows.len(), cols.len());
         let (a, lanes, entries, n_lanes, n_entries) = if lanes_are_columns {
             (x.x, cols, rows, n_cols, n_rows)
         } else {
@@ -783,8 +779,8 @@ impl<'x, 'a, F: SimdFloat> Product<'x, 'a, F> {
             };
             arch.dispatch(LaneBlock {
                 product: self,
-                lanes: IndexBlock::new(self.lanes, lanes),
-                entries: IndexBlock::new(self.entries, entries),
+                lanes: self.lanes.part(lanes),
+                entries: self.entries.part(entries),
                 square,
                 res,
             })
@@ -840,8 +836,8 @@ impl<'x, 'a, F: SimdFloat> Product<'x, 'a, F> {
 pub fn product<F: SimdFloat>(
     x: Centered<'_, F>,
     v: &[F],
-    rows: Selection<'_>,
-    cols: Selection<'_>,
+    rows: Indices<'_>,
+    cols: Indices<'_>,
     per: Per,
     out: &mut [F],
 ) -> Result<(), IndexError> {
@@ -858,13 +854,13 @@ pub fn product<F: SimdFloat>(
     Ok(())
 }
 
-/// Lets `product` add its result, which has an entry per selected entry of
-/// an axis, to the entries of `out` that `selection` lists: to `out` itself
-/// for a selection of everything, by way of a buffer otherwise.
-fn add_at<F: Float>(selection: Selection<'_>, out: &mut [F], product: impl FnOnce(&mut [F])) {
-    match selection {
-        Selection::All => product(out),
-        Selection::Subset(indices) => {
+/// Lets `product` add its result, which has an entry per index of
+/// `indices`, to those entries of `out`: to `out` itself for a range, by
+/// way of a buffer for a list.
+fn add_at<F: Float>(indices: Indices<'_>, out: &mut [F], product: impl FnOnce(&mut [F])) {
+    match indices {
+        Indices::Range { start, end } => product(&mut out[start..end]),
+        Indices::Listed(indices) => {
             let mut selected = vec![F::default(); indices.len()];
             product(&mut selected);
             for (&i, value) in indices.iter().zip(selected) {
@@ -884,7 +880,8 @@ pub fn weighted_square_sums<F: SimdFloat>(x: Centered<'_, F>, weights: &[F], out
         x.nrows(),
         "weights has an entry per row of X"
     );
-    let product = Product::new(x, weights, Selection::All, Selection::All, Per::Column);
+    let (rows, cols) = (Indices::all(x.nrows()), Indices::all(x.ncols()));
+    let product = Product::new(x, weights, rows, cols, Per::Column);
     product.run(true, out)
 }
 
@@ -1041,8 +1038,8 @@ mod tests {
                                     sandwich(
                                         op,
                                         &d,
-                                        Selection::ordered(rows),
-                                        Selection::ordered(cols),
+                                        Indices::ordered(rows, n),
+                                        Indices::ordered(cols, m),
                                     )
                                     .unwrap()
                                 });
@@ -1101,8 +1098,8 @@ mod tests {
                                         product(
                                             op,
                                             &v_cols,
-                                            Selection::ordered(rows),
-                                            Selection::ordered(cols),
+                                            Indices::ordered(rows, n),
+                                            Indices::ordered(cols, m),
                                             Per::Row,
                                             &mut out_m,
                                         )
@@ -1110,8 +1107,8 @@ mod tests {
                                         product(
                                             op,
                                             &v_rows,
-                                            Selection::ordered(rows),
-                                            Selection::ordered(cols),
+                                            Indices::ordered(rows, n),
+                                            Indices::ordered(cols, m),
                                             Per::Column,
                                             &mut out_r,
                                         )
@@ -1297,8 +1294,8 @@ mod tests {
                 let f = data.t().as_standard_layout().t().to_owned();
                 for x in [data.view(), f.view()] {
                     let op = Centered { x, center };
-                    let rows = Selection::ordered(rows.as_deref());
-                    let cols = Selection::ordered(cols.as_deref());
+                    let rows = Indices::ordered(rows.as_deref(), n);
+                    let cols = Indices::ordered(cols.as_deref(), m);
                     let out = with_threads(threads, || sandwich(op, &d, rows, cols).unwrap());
                     let out = widen(&out.into_raw_vec_and_offset().0);
                     assert_close(&out, &expected, F::TOL, &format!("sandwich {n}x{m}"));
@@ -1349,7 +1346,7 @@ mod tests {
                     for (name, x) in [("C", data.view()), ("F", f.view())] {
                         let op = Centered { x, center };
                         let (sel_rows, sel_cols) =
-                            (Selection::ordered(rows), Selection::ordered(cols));
+                            (Indices::ordered(rows, n), Indices::ordered(cols, m));
                         let (mut out_m, mut out_r) = (vec![F::of(1.0); n], vec![F::of(1.0); m]);
                         with_threads(threads, || {
                             product(op, &v_cols, sel_rows, sel_cols, Per::Row, &mut out_m).unwrap();
@@ -1399,8 +1396,8 @@ mod tests {
                 product(
                     op,
                     &v,
-                    Selection::All,
-                    Selection::All,
+                    Indices::all(n),
+                    Indices::all(m),
                     Per::Column,
                     &mut out,
                 )

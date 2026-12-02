@@ -20,7 +20,7 @@ use crate::boundary::{
     exact_vector, for_float, ro_slice, rw_array, vector, with_rw_slice, Arg, PyFloat,
 };
 use crate::kernels::dense::{self as kernels, Per};
-use crate::kernels::{Centered, Selection, SimdFloat};
+use crate::kernels::{Centered, Indices, SimdFloat};
 
 /// `(x[rows, cols] - center[cols]).T @ diag(d[rows]) @ (x[rows, cols] - center[cols])`
 /// as a new `(len(cols), len(cols))` array of the dtype of `x`.
@@ -57,8 +57,8 @@ fn sandwich_of<'py, F: PyFloat + SimdFloat>(
     let (d, center) = (ro_slice(&d), center.as_ref().map(|c| ro_slice(c)));
     let rows = rows.as_ref().map(|r| ro_slice(r));
     let cols = cols.as_ref().map(|c| ro_slice(c));
-    let rows = Selection::unordered(rows.as_deref(), n);
-    let cols = Selection::ordered(cols.as_deref());
+    let rows = Indices::unordered(rows.as_deref(), n);
+    let cols = Indices::ordered(cols.as_deref(), m);
     let x = Centered {
         x: x.as_array(),
         center: center.as_deref(),
@@ -129,8 +129,8 @@ fn product<'py, F: PyFloat + SimdFloat>(
     // list says where the result goes.
     let (rows, cols) = (rows.as_deref(), cols.as_deref());
     let (rows, cols) = match per {
-        Per::Row => (Selection::ordered(rows), Selection::unordered(cols, m)),
-        Per::Column => (Selection::unordered(rows, n), Selection::ordered(cols)),
+        Per::Row => (Indices::ordered(rows, n), Indices::unordered(cols, m)),
+        Per::Column => (Indices::unordered(rows, n), Indices::ordered(cols, m)),
     };
     let x = Centered {
         x: x.as_array(),
