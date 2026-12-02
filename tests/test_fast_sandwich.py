@@ -252,6 +252,47 @@ def test_dense_product_promotes_like_numpy(transpose, restrict, centered, with_o
     np.testing.assert_allclose(res, expected, rtol=1e-10, atol=1e-12)
 
 
+@pytest.mark.parametrize("transpose", [False, True], ids=["matvec", "rmatvec"])
+@pytest.mark.parametrize("n_vectors", [None, 3])
+@pytest.mark.parametrize("out_kind", ["F", "C", "strided", "other_dtype"])
+def test_dense_product_adds_to_out_of_any_layout(transpose, n_vectors, out_kind):
+    # A centered product goes through the kernels for a 1-D and a 2-D vector.
+    # They add to ``out`` in place whatever its layout, and to a buffer that
+    # is then added to ``out`` when its dtype is not the matrix's.
+    rng = np.random.default_rng(4)
+    n, m = 50, 6
+    X = rng.standard_normal((n, m)).astype(np.float32)
+    mat = DenseMatrix(X)
+    center = X.mean(axis=0, dtype=np.float64)
+    cols = np.array([4, 0, 3])
+    rows = np.arange(0, n, 3) if transpose else None
+    length, axis = (n, m) if transpose else (m, n)
+    shape = (length,) if n_vectors is None else (length, n_vectors)
+    v = rng.standard_normal(shape).astype(np.float32)
+    out_shape = (axis,) + shape[1:]
+    if out_kind == "strided":
+        out = rng.standard_normal((2 * axis,) + shape[1:]).astype(np.float32)[::2]
+    else:
+        other = out_kind == "other_dtype"
+        dtype, order = (np.float64, "F") if other else (np.float32, out_kind)
+        out = np.array(rng.standard_normal(out_shape), dtype=dtype, order=order)
+    before = out.astype(np.float64)
+
+    if transpose:
+        res = mat._centered_transpose_matvec(v, center, rows, cols, out)
+    else:
+        res = mat._centered_matvec(v, center, cols, out)
+
+    Xc = X.astype(np.float64) - center.astype(np.float32)
+    expected = before.copy()
+    if transpose:
+        expected[cols] += Xc[np.ix_(rows, cols)].T @ v.astype(np.float64)[rows]
+    else:
+        expected += Xc[:, cols] @ v.astype(np.float64)[cols]
+    assert res is out
+    np.testing.assert_allclose(out, expected, rtol=1e-5, atol=1e-5)
+
+
 def test_dense_kernels_reject_a_vector_of_another_dtype():
     X = np.ones((4, 3), dtype=np.float32)
     with pytest.raises(TypeError, match="dtype of the matrix"):
