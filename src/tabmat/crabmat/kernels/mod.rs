@@ -514,6 +514,11 @@ pub const VALIDATE_CHUNK: usize = 1024;
 /// loop over all entries is a plain sequential walk with no indirection and
 /// no index to check, and only the loop over a subset gathers through the
 /// index array and checks each index against the axis.
+///
+/// The indices are `i32` because that is what the Python layer holds (it
+/// builds its row and column index arrays as `int32`), so a subset is
+/// borrowed from numpy and not converted; `check` validates it once per
+/// call and the loops turn an index into a position with `Index::as_usize`.
 #[derive(Clone, Copy, Debug)]
 pub enum Selection<'a> {
     /// Every entry of the axis, in order.
@@ -675,7 +680,7 @@ impl<'a> IndexBlock<'a> {
     pub fn get(&self, k: usize) -> usize {
         match self {
             IndexBlock::Range(range) => range.start + k,
-            IndexBlock::Selected(selection) => selection[k] as usize,
+            IndexBlock::Selected(selection) => selection[k].as_usize(),
         }
     }
 
@@ -689,7 +694,7 @@ impl<'a> IndexBlock<'a> {
                 .for_each(|dst, &x| *dst = map(x)),
             IndexBlock::Selected(selection) => {
                 for (dst, &i) in dst.iter_mut().zip(*selection) {
-                    *dst = map(lane[i as usize]);
+                    *dst = map(lane[i.as_usize()]);
                 }
             }
         }

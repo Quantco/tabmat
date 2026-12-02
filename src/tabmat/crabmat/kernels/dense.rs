@@ -82,13 +82,13 @@
 use std::iter::StepBy;
 use std::ops::Range;
 
-use ndarray::{s, ArrayView2, ArrayViewMut2, Axis};
+use ndarray::{s, Array2, ArrayView2, ArrayViewMut2, Axis};
 use pulp::{Arch, Simd, WithSimd};
 use rayon::prelude::*;
 
 use super::{
     axpy_lanes, axpy_lanes_at, dot_lanes, dot_lanes_at, for_each, mirror_lower_triangle,
-    partial_sums, unzip, Blocks, Center, Centered, Float, IndexBlock, IndexError, Selection,
+    partial_sums, unzip, Blocks, Center, Centered, Float, Index, IndexBlock, IndexError, Selection,
     SimdFloat,
 };
 
@@ -414,6 +414,9 @@ impl<F: SimdFloat> Sandwich<'_, '_, F> {
         for x_rows in x_row_blocks.iter() {
             let len = x_rows.len();
             let rows = IndexBlock::new(self.rows, x_rows.clone());
+            // The columns as a slice of slices, which a packed panel and
+            // one borrowed from `X` both are: a pointer per column for a
+            // block of up to `X_ROW_BLOCK` entries of it.
             let l: Vec<&[F]> = if in_place {
                 let column = |j: usize| &x.column_slice(cols.get(j))[x_rows.clone()];
                 (0..n_cols).map(column).collect()
@@ -451,22 +454,22 @@ impl<F: SimdFloat> Sandwich<'_, '_, F> {
     }
 }
 
-/// `out[cols, cols] = (X - center)[rows, cols].T @ diag(d[rows]) @ (X - center)[rows, cols]`.
-/// `out` is square with a row per selected column, row-major and zeroed;
-/// `d` has an entry per row of `X`. An index outside `X` is an error.
+/// `(X - center)[rows, cols].T @ diag(d[rows]) @ (X - center)[rows, cols]`,
+/// a square matrix with a row per selected column. `d` has an entry per row
+/// of `X`. An index outside `X` is an error.
 pub fn sandwich<F: SimdFloat>(
     x: Centered<'_, F>,
     d: &[F],
     rows: Selection<'_>,
     cols: Selection<'_>,
-    out: &mut [F],
-) -> Result<(), IndexError> {
+) -> Result<Array2<F>, IndexError> {
     assert_eq!(d.len(), x.nrows(), "d has an entry per row of X");
     rows.check(x.nrows(), "row")?;
     cols.check(x.ncols(), "column")?;
     let (n_rows, n_cols) = (rows.len(x.nrows()), cols.len(x.ncols()));
+    let mut out = Array2::from_elem((n_cols, n_cols), F::default());
     if n_rows == 0 || n_cols == 0 {
-        return Ok(());
+        return Ok(out);
     }
     let plan = Sandwich {
         x,
@@ -488,17 +491,14 @@ pub fn sandwich<F: SimdFloat>(
         Split::OutRows => (Split::OutRows, 1),
     };
     let arch = Arch::new();
-    partial_sums(n_workers, out, |w, out| {
+    let entries = out.as_slice_mut().expect("a new array is contiguous");
+    partial_sums(n_workers, entries, |w, entries| {
         let x_row_blocks = plan.x_row_blocks.part(w, n_workers);
-        plan.walk(arch, x_row_blocks, split, square(out, n_cols))
+        let out = ArrayViewMut2::from_shape((n_cols, n_cols), entries).expect("out is square");
+        plan.walk(arch, x_row_blocks, split, out)
     });
-    mirror_lower_triangle(square(out, n_cols));
-    Ok(())
-}
-
-/// `out` as the `n x n` matrix it holds row by row.
-fn square<F>(out: &mut [F], n: usize) -> ArrayViewMut2<'_, F> {
-    ArrayViewMut2::from_shape((n, n), out).expect("out is square")
+    mirror_lower_triangle(out.view_mut());
+    Ok(out)
 }
 
 // ---------------------------------------------------------------------------
@@ -666,7 +666,7 @@ impl<F: SimdFloat> LaneBlock<'_, '_, '_, F> {
                 }
                 _ => None,
             };
-            let selected = |e: &i32| *e as usize;
+            let selected = |e: &i32| e.as_usize();
             if DOT {
                 let sums = match (slices, entries) {
                     (Some((x, c, e)), _) => dot_lanes::<S, F, _, N, SQUARE>(simd, x, c, &v[e]),
@@ -920,7 +920,7 @@ fn add_at<F: Float>(selection: Selection<'_>, out: &mut [F], product: impl FnOnc
             let mut selected = vec![F::default(); indices.len()];
             product(&mut selected);
             for (&i, value) in indices.iter().zip(selected) {
-                out[i as usize] += value;
+                out[i.as_usize()] += value;
             }
         }
     }
@@ -930,11 +930,7 @@ fn add_at<F: Float>(selection: Selection<'_>, out: &mut [F], product: impl FnOnc
 /// center of `x`; `out` has an entry per column of `X`, `weights` an entry
 /// per row. This is `transpose_matvec` with the centered entries
 /// squared.
-pub fn transpose_square_dot_weights<F: SimdFloat>(
-    x: Centered<'_, F>,
-    weights: &[F],
-    out: &mut [F],
-) {
+pub fn weighted_square_sums<F: SimdFloat>(x: Centered<'_, F>, weights: &[F], out: &mut [F]) {
     assert_eq!(
         weights.len(),
         x.nrows(),
@@ -1082,17 +1078,11 @@ mod tests {
                         for threads in THREADS {
                             let mut first = None;
                             for _ in 0..2 {
-                                let mut out = vec![0.0; cols.len() * cols.len()];
-                                with_threads(threads, || {
-                                    sandwich(
-                                        op,
-                                        &d,
-                                        rows.into(),
-                                        Selection::new(Some(cols), m),
-                                        &mut out,
-                                    )
-                                    .unwrap()
+                                let out = with_threads(threads, || {
+                                    sandwich(op, &d, rows.into(), Selection::new(Some(cols), m))
+                                        .unwrap()
                                 });
+                                let out = out.into_raw_vec_and_offset().0;
                                 assert_close(
                                     &out,
                                     &expected,
@@ -1186,7 +1176,7 @@ mod tests {
     }
 
     #[test]
-    fn transpose_square_dot_weights_matches_reference() {
+    fn weighted_square_sums_matches_reference() {
         let mut rng = Rng::new(13);
         // (n, m): small, tall enough for blocks of entries, and wide
         for &(n, m) in &[(700usize, 11usize), (120_000, 5), (1500, 450)] {
@@ -1207,7 +1197,7 @@ mod tests {
                 };
                 for threads in THREADS {
                     let mut out = vec![0.0; m];
-                    with_threads(threads, || transpose_square_dot_weights(x, &w, &mut out));
+                    with_threads(threads, || weighted_square_sums(x, &w, &mut out));
                     assert_close(&out, &expected, 1e-12, &format!("tsdw {name} {n}x{m}"));
                 }
             }
