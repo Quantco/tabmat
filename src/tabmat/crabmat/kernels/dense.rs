@@ -521,24 +521,24 @@ const ENTRY_BLOCK: usize = 4096;
 /// product on few lanes uses shorter blocks, several per thread.
 const LANE_BLOCK: usize = 1024;
 
-/// The centers of the lanes of a product, in the form the lane kernels take
-/// them for `N` lanes.
+/// The centers of the lanes of a product: [`Self::of`] gives the kernels
+/// the center of one lane.
 trait LaneCenters<F: SimdFloat>: Copy {
-    type Of<const N: usize>: Center<F, N>;
-    fn of<const N: usize>(self, lanes: [usize; N]) -> Self::Of<N>;
+    type Of: Center<F>;
+    fn of(self, lane: usize) -> Self::Of;
 }
 
-/// The centers of lanes that are columns of `X`: one per lane, zero without
-/// a center.
+/// The centers of lanes that are columns of `X`: one number per lane, zero
+/// without a center.
 #[derive(Clone, Copy)]
 struct PerLane<'a, F>(Option<&'a [F]>);
 
 impl<F: SimdFloat> LaneCenters<F> for PerLane<'_, F> {
-    type Of<const N: usize> = [F; N];
+    type Of = F;
 
     #[inline(always)]
-    fn of<const N: usize>(self, lanes: [usize; N]) -> [F; N] {
-        lanes.map(|lane| self.0.map_or(F::default(), |center| center[lane]))
+    fn of(self, lane: usize) -> F {
+        self.0.map_or(F::default(), |center| center[lane])
     }
 }
 
@@ -548,10 +548,10 @@ impl<F: SimdFloat> LaneCenters<F> for PerLane<'_, F> {
 struct PerEntry<'a, F>(&'a [F]);
 
 impl<'a, F: SimdFloat> LaneCenters<F> for PerEntry<'a, F> {
-    type Of<const N: usize> = &'a [F];
+    type Of = &'a [F];
 
     #[inline(always)]
-    fn of<const N: usize>(self, _: [usize; N]) -> &'a [F] {
+    fn of(self, _: usize) -> &'a [F] {
         self.0
     }
 }
@@ -561,10 +561,10 @@ impl<'a, F: SimdFloat> LaneCenters<F> for PerEntry<'a, F> {
 struct Uncentered;
 
 impl<F: SimdFloat> LaneCenters<F> for Uncentered {
-    type Of<const N: usize> = ();
+    type Of = ();
 
     #[inline(always)]
-    fn of<const N: usize>(self, _: [usize; N]) {}
+    fn of(self, _: usize) {}
 }
 
 /// One block of a matrix-vector product, in terms of the lanes of `X`: its
@@ -634,13 +634,13 @@ impl<F: SimdFloat, const SQUARE: bool> LaneBlock<'_, '_, '_, F, SQUARE> {
         for p in groups {
             let ids: [usize; N] = std::array::from_fn(|t| lanes.get(p + t));
             let x = ids.map(|lane| a.index_axis_move(Axis(1), lane));
-            let c = centers.of(ids);
+            let c = ids.map(|lane| centers.of(lane));
             // The entries as slices, where they are a contiguous range in `X`
             // (the lanes all have the same stride).
             let slices = match entries {
                 IndexBlock::Range(e) if x[0].to_slice().is_some() => {
                     let x = x.map(|x| &x.to_slice().expect("lanes have one stride")[e.clone()]);
-                    Some((x, c.slice(e.clone()), e.clone()))
+                    Some((x, c.map(|c| c.slice(e.clone())), e.clone()))
                 }
                 _ => None,
             };

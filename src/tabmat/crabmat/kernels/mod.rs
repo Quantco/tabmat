@@ -207,68 +207,67 @@ impl_simd_float!(
 // result of the axpy) serves `N` lanes.
 //
 // The kernels subtract a center from the entries as they read them
-// ([`Center`]), which is how the products compute with `X - center` without
+// ([`Center`], one per lane), which is how the products compute with `X - center` without
 // copying `X` (expanding into `X @ v - center @ v` would cancel for a large
 // center). With `SQUARE` they square the centered entries, which gives the
 // weighted sums of squares of the standardisation. The summation order is
 // fixed, so the results are deterministic.
 
-/// The centers that a lane kernel subtracts from the entries of its `N`
-/// lanes.
-pub trait Center<F: SimdFloat, const N: usize>: Copy {
-    /// The center of entry `entry` of lane `lane`.
-    fn at(self, lane: usize, entry: usize) -> F;
-    /// The centers of the entries `entries` of the lanes, for a kernel that
-    /// reads them as slices; the accessors below count from its start.
+/// The center that a lane kernel subtracts from the entries of one lane.
+pub trait Center<F: SimdFloat>: Copy {
+    /// The center of entry `entry` of the lane.
+    fn at(self, entry: usize) -> F;
+    /// The centers of the entries `entries` of the lane, for a kernel that
+    /// reads them as a slice; the accessors below count from its start.
     fn slice(self, entries: Range<usize>) -> Self;
-    /// The centers of the `k`-th vector of entries of lane `lane`.
-    fn vector<S: Simd>(self, simd: S, lane: usize, k: usize) -> F::Vec<S>;
-    /// The center of the `k`-th entry after the whole vectors of lane `lane`.
-    fn tail<S: Simd>(self, lane: usize, k: usize) -> F;
+    /// The centers of the `k`-th vector of entries.
+    fn vector<S: Simd>(self, simd: S, k: usize) -> F::Vec<S>;
+    /// The center of the `k`-th entry after the whole vectors.
+    fn tail<S: Simd>(self, k: usize) -> F;
 }
 
 /// No centering.
-impl<F: SimdFloat, const N: usize> Center<F, N> for () {
+impl<F: SimdFloat> Center<F> for () {
     #[inline(always)]
-    fn at(self, _: usize, _: usize) -> F {
+    fn at(self, _: usize) -> F {
         F::default()
     }
     #[inline(always)]
     fn slice(self, _: Range<usize>) -> Self {}
     #[inline(always)]
-    fn vector<S: Simd>(self, simd: S, _: usize, _: usize) -> F::Vec<S> {
+    fn vector<S: Simd>(self, simd: S, _: usize) -> F::Vec<S> {
         F::zero(simd)
     }
     #[inline(always)]
-    fn tail<S: Simd>(self, _: usize, _: usize) -> F {
+    fn tail<S: Simd>(self, _: usize) -> F {
         F::default()
     }
 }
 
-/// One center per lane: the lanes are columns of `X`.
-impl<F: SimdFloat, const N: usize> Center<F, N> for [F; N] {
+/// One center for the whole lane: the lane is a column of `X`.
+impl<F: SimdFloat> Center<F> for F {
     #[inline(always)]
-    fn at(self, lane: usize, _: usize) -> F {
-        self[lane]
+    fn at(self, _: usize) -> F {
+        self
     }
     #[inline(always)]
     fn slice(self, _: Range<usize>) -> Self {
         self
     }
     #[inline(always)]
-    fn vector<S: Simd>(self, simd: S, lane: usize, _: usize) -> F::Vec<S> {
-        F::splat(simd, self[lane])
+    fn vector<S: Simd>(self, simd: S, _: usize) -> F::Vec<S> {
+        F::splat(simd, self)
     }
     #[inline(always)]
-    fn tail<S: Simd>(self, lane: usize, _: usize) -> F {
-        self[lane]
+    fn tail<S: Simd>(self, _: usize) -> F {
+        self
     }
 }
 
-/// One center per entry, the same in every lane: the lanes are rows of `X`.
-impl<F: SimdFloat, const N: usize> Center<F, N> for &[F] {
+/// One center per entry: the lane is a row of `X`.
+impl<F: SimdFloat> Center<F> for &[F] {
     #[inline(always)]
-    fn at(self, _: usize, entry: usize) -> F {
+    fn at(self, entry: usize) -> F {
         self[entry]
     }
     #[inline(always)]
@@ -276,11 +275,11 @@ impl<F: SimdFloat, const N: usize> Center<F, N> for &[F] {
         &self[entries]
     }
     #[inline(always)]
-    fn vector<S: Simd>(self, _: S, _: usize, k: usize) -> F::Vec<S> {
+    fn vector<S: Simd>(self, _: S, k: usize) -> F::Vec<S> {
         F::as_simd::<S>(self).0[k]
     }
     #[inline(always)]
-    fn tail<S: Simd>(self, _: usize, k: usize) -> F {
+    fn tail<S: Simd>(self, k: usize) -> F {
         F::as_simd::<S>(self).1[k]
     }
 }
@@ -295,17 +294,17 @@ pub fn unzip<A: Copy, B: Copy, const N: usize>(pairs: [(A, B); N]) -> ([A; N], [
 /// length of `y`, the lanes added in order; the centered entry is squared
 /// first if `SQUARE`.
 #[inline(always)]
-pub fn axpy_lanes<S: Simd, F: SimdFloat, C: Center<F, N>, const N: usize, const SQUARE: bool>(
+pub fn axpy_lanes<S: Simd, F: SimdFloat, C: Center<F>, const N: usize, const SQUARE: bool>(
     simd: S,
     x: [&[F]; N],
-    c: C,
+    c: [C; N],
     a: [F; N],
     y: &mut [F],
 ) {
     // One length for everything, so that the compiler drops the bounds
     // checks of the loops below.
     let len = y.len();
-    let c = c.slice(0..len);
+    let c = c.map(|c| c.slice(0..len));
     let (xv, xt) = unzip(x.map(|x| F::as_simd::<S>(&x[..len])));
     let (yv, yt) = F::as_mut_simd::<S>(y);
     let (xv, xt) = (xv.map(|v| &v[..yv.len()]), xt.map(|t| &t[..yt.len()]));
@@ -317,7 +316,7 @@ pub fn axpy_lanes<S: Simd, F: SimdFloat, C: Center<F, N>, const N: usize, const 
         // which every store has to be visible.
         let mut yk = *y;
         for t in 0..N {
-            let centered = F::vsub(simd, xv[t][k], c.vector(simd, t, k));
+            let centered = F::vsub(simd, xv[t][k], c[t].vector(simd, k));
             let term = if SQUARE {
                 F::vmul(simd, centered, centered)
             } else {
@@ -330,7 +329,7 @@ pub fn axpy_lanes<S: Simd, F: SimdFloat, C: Center<F, N>, const N: usize, const 
     for (k, y) in yt.iter_mut().enumerate() {
         let mut yk = *y;
         for t in 0..N {
-            let centered = xt[t][k] - c.tail::<S>(t, k);
+            let centered = xt[t][k] - c[t].tail::<S>(k);
             let term = if SQUARE {
                 centered * centered
             } else {
@@ -346,19 +345,19 @@ pub fn axpy_lanes<S: Simd, F: SimdFloat, C: Center<F, N>, const N: usize, const 
 /// length of `w`; the centered entry is squared first if `SQUARE`. Every
 /// lane has two accumulators, which take the vectors of entries in turn.
 #[inline(always)]
-pub fn dot_lanes<S: Simd, F: SimdFloat, C: Center<F, N>, const N: usize, const SQUARE: bool>(
+pub fn dot_lanes<S: Simd, F: SimdFloat, C: Center<F>, const N: usize, const SQUARE: bool>(
     simd: S,
     x: [&[F]; N],
-    c: C,
+    c: [C; N],
     w: &[F],
 ) -> [F; N] {
     let len = w.len();
-    let c = c.slice(0..len);
+    let c = c.map(|c| c.slice(0..len));
     let (xv, xt) = unzip(x.map(|x| F::as_simd::<S>(&x[..len])));
     let (wv, wt) = F::as_simd::<S>(w);
     let (xv, xt) = (xv.map(|v| &v[..wv.len()]), xt.map(|t| &t[..wt.len()]));
     let term = |t: usize, k: usize| {
-        let centered = F::vsub(simd, xv[t][k], c.vector(simd, t, k));
+        let centered = F::vsub(simd, xv[t][k], c[t].vector(simd, k));
         if SQUARE {
             F::vmul(simd, centered, centered)
         } else {
@@ -384,7 +383,7 @@ pub fn dot_lanes<S: Simd, F: SimdFloat, C: Center<F, N>, const N: usize, const S
     let mut sums = acc.map(|acc| F::reduce_sum(simd, F::vadd(simd, acc[0], acc[1])));
     for (k, &w) in wt.iter().enumerate() {
         for t in 0..N {
-            let centered = xt[t][k] - c.tail::<S>(t, k);
+            let centered = xt[t][k] - c[t].tail::<S>(k);
             let term = if SQUARE {
                 centered * centered
             } else {
@@ -401,17 +400,17 @@ pub fn dot_lanes<S: Simd, F: SimdFloat, C: Center<F, N>, const N: usize, const S
 /// `y[k] += sum_t (x[t][e] - c[t][e]) * a[t]` for the `k`-th entry `e` of
 /// `entries`, with the same sum over the lanes per entry.
 #[inline(always)]
-pub fn axpy_lanes_at<F: SimdFloat, C: Center<F, N>, const N: usize, const SQUARE: bool>(
+pub fn axpy_lanes_at<F: SimdFloat, C: Center<F>, const N: usize, const SQUARE: bool>(
     x: [ArrayView1<'_, F>; N],
     entries: impl Iterator<Item = usize>,
-    c: C,
+    c: [C; N],
     a: [F; N],
     y: &mut [F],
 ) {
     for (y, e) in y.iter_mut().zip(entries) {
         let mut yk = *y;
         for t in 0..N {
-            let centered = x[t][e] - c.at(t, e);
+            let centered = x[t][e] - c[t].at(e);
             let term = if SQUARE {
                 centered * centered
             } else {
@@ -427,17 +426,17 @@ pub fn axpy_lanes_at<F: SimdFloat, C: Center<F, N>, const N: usize, const SQUARE
 /// `sum_e (x[t][e] - c[t][e]) * w[e]` over the entries `e` of `entries`, in
 /// order, for each of the `N` lanes. `w` is indexed like the lanes.
 #[inline(always)]
-pub fn dot_lanes_at<F: SimdFloat, C: Center<F, N>, const N: usize, const SQUARE: bool>(
+pub fn dot_lanes_at<F: SimdFloat, C: Center<F>, const N: usize, const SQUARE: bool>(
     x: [ArrayView1<'_, F>; N],
     entries: impl Iterator<Item = usize>,
-    c: C,
+    c: [C; N],
     w: &[F],
 ) -> [F; N] {
     let mut sums = [F::default(); N];
     for e in entries {
         let w = w[e];
         for t in 0..N {
-            let centered = x[t][e] - c.at(t, e);
+            let centered = x[t][e] - c[t].at(e);
             let term = if SQUARE {
                 centered * centered
             } else {
@@ -1107,10 +1106,10 @@ mod tests {
 
     /// Checks the lane kernels on `N` lanes against plain sums; `c_ref`
     /// gives the center of entry `k` of lane `t`.
-    fn check_lanes<S: Simd, C: Center<f64, N>, const N: usize, const SQUARE: bool>(
+    fn check_lanes<S: Simd, C: Center<f64>, const N: usize, const SQUARE: bool>(
         simd: S,
         x: [&[f64]; N],
-        c: C,
+        c: [C; N],
         c_ref: impl Fn(usize, usize) -> f64,
         a: [f64; N],
         w: &[f64],
@@ -1162,11 +1161,11 @@ mod tests {
                     let entry_c = |_: usize, k: usize| per_entry[k];
                     check_lanes::<S, _, 4, false>(simd, xs, per_lane, lane_c, a, &w);
                     check_lanes::<S, _, 4, true>(simd, xs, per_lane, lane_c, a, &w);
-                    check_lanes::<S, _, 4, false>(simd, xs, per_entry, entry_c, a, &w);
-                    check_lanes::<S, _, 4, true>(simd, xs, per_entry, entry_c, a, &w);
+                    check_lanes::<S, _, 4, false>(simd, xs, [per_entry; 4], entry_c, a, &w);
+                    check_lanes::<S, _, 4, true>(simd, xs, [per_entry; 4], entry_c, a, &w);
                     let (x1, c1, a1) = ([xs[2]], [per_lane[2]], [a[2]]);
                     check_lanes::<S, _, 1, false>(simd, x1, c1, |_, _| c1[0], a1, &w);
-                    check_lanes::<S, _, 1, true>(simd, x1, per_entry, entry_c, a1, &w);
+                    check_lanes::<S, _, 1, true>(simd, x1, [per_entry], entry_c, a1, &w);
                 }
             }
         }
