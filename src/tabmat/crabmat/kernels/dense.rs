@@ -129,6 +129,13 @@ const PARALLEL_MIN_TERMS: usize = 1_000_000;
 /// The micro-kernel: the `IB x JB` dot products `l[ir] . r[jr]` of columns
 /// that all have the same length.
 ///
+/// A panel column is a lane, and this is the lanes-by-lanes form of
+/// [`dot_lanes`], which takes lanes against one vector. The two stay
+/// separate kernels: the panels are centered when they are packed, so the
+/// tile has no center to subtract, and it keeps one accumulator per
+/// product where `dot_lanes` keeps two per lane, because its `IB * JB`
+/// independent sums already cover the latency of the multiply-add.
+///
 /// `acc` is an `IB x JB` array of vector registers; the main loop loads one
 /// vector of each of the `IB + JB` columns per step and issues `IB * JB`
 /// fused multiply-adds (24 for the 4x6 tile, on 10 loads). The vectors are
