@@ -108,6 +108,7 @@ const OUT_ROW_BLOCK: usize = 32;
 /// share (512 columns of 512 rows are 2 MiB of float64). A multiple of
 /// [`OUT_ROW_BLOCK`], so that every column block starts at a row block.
 const OUT_COL_BLOCK: usize = 16 * OUT_ROW_BLOCK;
+const _: () = assert!(OUT_COL_BLOCK.is_multiple_of(OUT_ROW_BLOCK));
 
 /// Columns of `out` that a row block sweeps before it returns to its first
 /// row: the `R` columns of a sweep are reused for every row of tiles.
@@ -203,10 +204,11 @@ const fn tile_fits<S: Simd>(ib: usize, jb: usize) -> bool {
     ib * jb + jb < S::REGISTER_COUNT
 }
 
-/// The starts of the `width`-wide tiles that fit in `range`, and the rest of
-/// the range, which is left for a narrower tile.
+/// The starts of the whole steps of `width` indices that fit in `range`
+/// (register tiles, or groups of lanes), and the rest of the range, which
+/// is left for narrower steps.
 #[inline(always)]
-fn tiles(range: Range<usize>, width: usize) -> (StepBy<Range<usize>>, Range<usize>) {
+fn whole_steps(range: Range<usize>, width: usize) -> (StepBy<Range<usize>>, Range<usize>) {
     let end = range.start + range.len() / width * width;
     ((range.start..end).step_by(width), end..range.end.max(end))
 }
@@ -256,7 +258,14 @@ impl<F: SimdFloat> TriangleBlock<'_, F> {
         rows: Range<usize>,
         cols: Range<usize>,
     ) -> Range<usize> {
-        let (tiled, rest) = tiles(rows, IB);
+        // The ladder below falls back to a 3-wide tile without asking.
+        const {
+            assert!(
+                tile_fits::<S>(IB, 3),
+                "a 3-wide tile fits every instruction set"
+            )
+        };
+        let (tiled, rest) = whole_steps(rows, IB);
         for i in tiled {
             let cols = cols.start..cols.end.min(self.diag + i + IB);
             // From the widest tile that fits the registers down to one
@@ -287,7 +296,7 @@ impl<F: SimdFloat> TriangleBlock<'_, F> {
         cols: Range<usize>,
     ) -> Range<usize> {
         let l: [&[F]; IB] = std::array::from_fn(|ir| self.l[i + ir]);
-        let (tiled, rest) = tiles(cols, JB);
+        let (tiled, rest) = whole_steps(cols, JB);
         for j in tiled {
             let r: [&[F]; JB] = std::array::from_fn(|jr| self.r[j + jr]);
             let sums = dot_tile(simd, l, r);
@@ -307,8 +316,7 @@ impl<F: SimdFloat> TriangleBlock<'_, F> {
 
 /// The operands of the sandwich product and its block plan: the blocks of
 /// the selected rows of `X`, the column blocks of `out` and, for each
-/// column block, the row blocks of `out` from the diagonal down
-/// ([`Self::out_row_blocks`]).
+/// column block, the row blocks of `out` from the diagonal down.
 ///
 /// (`'x` is the lifetime of the view of `X`, `'a` that of the other arrays:
 /// views are invariant in their lifetime, so the two cannot be merged.)
@@ -337,29 +345,22 @@ enum Split {
     OutRows,
 }
 
-/// Packs `n_runs` runs of `len` entries into `buf`, run `j` with
-/// `pack(j, run)`, in parallel if asked, and returns the runs.
-fn pack_runs<F: Float>(
+/// Packs `n_cols` panel columns of `len` entries into `buf`, column `j`
+/// with `pack(j, column)`, in parallel if asked, and returns the columns.
+fn pack_columns<F: Float>(
     buf: &mut [F],
     len: usize,
-    n_runs: usize,
+    n_cols: usize,
     parallel: bool,
     pack: impl Fn(usize, &mut [F]) + Sync + Send,
 ) -> Vec<&[F]> {
-    let buf = &mut buf[..n_runs * len];
-    let runs = buf.par_chunks_mut(len).enumerate();
-    for_each(runs, parallel, |(j, run)| pack(j, run));
+    let buf = &mut buf[..n_cols * len];
+    let columns = buf.par_chunks_mut(len).enumerate();
+    for_each(columns, parallel, |(j, column)| pack(j, column));
     buf.chunks(len).collect()
 }
 
 impl<F: SimdFloat> Sandwich<'_, '_, F> {
-    /// The row blocks of `out` at or below the diagonal block of the column
-    /// block `out_cols`. A column block starts at a row block, so these are
-    /// the same blocks of rows of `out` for every column block.
-    fn out_row_blocks(&self, out_cols: &Range<usize>) -> Blocks {
-        Blocks::new(out_cols.start..self.n_cols, OUT_ROW_BLOCK)
-    }
-
     /// Which level `threads` threads split.
     ///
     /// Splitting the rows of `X` needs no coordination inside the walk and
@@ -407,7 +408,8 @@ impl<F: SimdFloat> Sandwich<'_, '_, F> {
 
     /// The walk of the sandwich over the blocks `x_row_blocks` of rows of
     /// `X` (all of them, or one worker's share), accumulating into the
-    /// lower triangle of `out`.
+    /// lower triangle of `out`; with `parallel`, the panels are packed and
+    /// the row blocks of `out` walked by rayon's threads ([`Split::OutRows`]).
     ///
     /// For each block of rows of `X`, the selected columns of `X - center`
     /// over those rows are made contiguous (`l`: packed, or borrowed from
@@ -417,10 +419,15 @@ impl<F: SimdFloat> Sandwich<'_, '_, F> {
     /// its columns of `l` with `r` to its part of `out`
     /// ([`TriangleBlock`]). An entry of `out` gets the contributions of the
     /// blocks of rows of `X` in order, whatever the split.
-    fn walk(&self, arch: Arch, x_row_blocks: Blocks, split: Split, mut out: ArrayViewMut2<'_, F>) {
+    fn walk(
+        &self,
+        arch: Arch,
+        x_row_blocks: Blocks,
+        parallel: bool,
+        mut out: ArrayViewMut2<'_, F>,
+    ) {
         let Self { x, d, n_cols, .. } = *self;
         let cols = IndexBlock::new(self.cols, 0..n_cols);
-        let parallel = split == Split::OutRows;
         let in_place = self.reads_x_in_place();
         let max_len = x_row_blocks.step().min(x_row_blocks.len_indices());
         let mut l_buf = vec![F::default(); if in_place { 0 } else { n_cols * max_len }];
@@ -436,22 +443,24 @@ impl<F: SimdFloat> Sandwich<'_, '_, F> {
                 let column = |j: usize| &x.column_slice(cols.get(j))[x_rows.clone()];
                 (0..n_cols).map(column).collect()
             } else {
-                pack_runs(&mut l_buf, len, n_cols, parallel, |j, run| {
-                    x.pack_column(cols.get(j), &rows, run)
+                pack_columns(&mut l_buf, len, n_cols, parallel, |j, column| {
+                    x.pack_column(cols.get(j), &rows, column)
                 })
             };
-            let d = rows.values(d, &mut d_buf);
+            let d = rows.gather(d, &mut d_buf);
             for out_cols in self.out_col_blocks.iter() {
-                let r = pack_runs(&mut r_buf, len, out_cols.len(), parallel, |j, run| {
-                    for ((r, &l), &d) in run.iter_mut().zip(l[out_cols.start + j]).zip(d) {
+                let r = pack_columns(&mut r_buf, len, out_cols.len(), parallel, |j, column| {
+                    for ((r, &l), &d) in column.iter_mut().zip(l[out_cols.start + j]).zip(d) {
                         *r = d * l;
                     }
                 });
-                // The row blocks own consecutive slices of the columns
-                // `out_cols` of `out`, from row `out_cols.start` on.
+                // The row blocks of `out` from the diagonal block of the
+                // column block down (a column block starts at a row block)
+                // own consecutive slices of its columns, from row
+                // `out_cols.start` on.
                 let mut out = out.slice_mut(s![out_cols.start.., out_cols.clone()]);
                 let out_blocks = out.axis_chunks_iter_mut(Axis(0), OUT_ROW_BLOCK);
-                let out_row_blocks = self.out_row_blocks(&out_cols).par_iter();
+                let out_row_blocks = Blocks::new(out_cols.start..n_cols, OUT_ROW_BLOCK).par_iter();
                 for_each(
                     out_row_blocks.zip(out_blocks),
                     parallel,
@@ -516,7 +525,7 @@ pub fn sandwich<F: SimdFloat>(
         let x_row_blocks = plan.x_row_blocks.part(w, n_workers);
         let partial =
             ArrayViewMut2::from_shape((n_cols, n_cols), partial).expect("a partial is square");
-        plan.walk(arch, x_row_blocks, split, partial)
+        plan.walk(arch, x_row_blocks, split == Split::OutRows, partial)
     });
     mirror_lower_triangle(out.view_mut());
     Ok(out)
@@ -573,7 +582,7 @@ enum Reduce {
 
 /// One block of a matrix-vector product, in terms of the lanes of `X`: its
 /// lanes `lanes`, of which it reads the entries `entries`, are reduced as
-/// `reduce` says, with the centered entries squared first if `square`, and
+/// the product says, with the centered entries squared first if `square`, and
 /// the result is added to `res`.
 ///
 /// This is the operation `pulp` dispatches to the instruction set detected
@@ -582,7 +591,6 @@ struct LaneBlock<'p, 'x, 'a, F> {
     product: &'p Product<'x, 'a, F>,
     lanes: IndexBlock<'a>,
     entries: IndexBlock<'a>,
-    reduce: Reduce,
     square: bool,
     res: &'p mut [F],
 }
@@ -609,7 +617,7 @@ impl<F: SimdFloat> LaneBlock<'_, '_, '_, F> {
     /// kind of center and per product.
     #[inline(always)]
     fn sweep<S: Simd, C: Center<F>>(&mut self, simd: S, center_of: impl Fn(usize) -> C + Copy) {
-        match (self.reduce, self.square) {
+        match (self.product.reduce, self.square) {
             (Reduce::AlongLanes, false) => self.sweep_all::<S, C, true, false>(simd, center_of),
             (Reduce::AlongLanes, true) => self.sweep_all::<S, C, true, true>(simd, center_of),
             (Reduce::AcrossLanes, false) => self.sweep_all::<S, C, false, false>(simd, center_of),
@@ -648,7 +656,7 @@ impl<F: SimdFloat> LaneBlock<'_, '_, '_, F> {
     ) -> Range<usize> {
         let (a, v) = (self.product.a, self.product.v);
         let (lanes, entries, res) = (&self.lanes, &self.entries, &mut *self.res);
-        let (groups, rest) = tiles(positions, N);
+        let (groups, rest) = whole_steps(positions, N);
         for p in groups {
             let ids: [usize; N] = std::array::from_fn(|t| lanes.get(p + t));
             let x = ids.map(|lane| a.index_axis_move(Axis(1), lane));
@@ -878,7 +886,6 @@ impl<'x, 'a, F: SimdFloat> Product<'x, 'a, F> {
                 product: self,
                 lanes: IndexBlock::new(self.lanes, lanes),
                 entries: IndexBlock::new(self.entries, entries),
-                reduce,
                 square,
                 res,
             })
@@ -937,11 +944,7 @@ pub fn matvec<F: SimdFloat>(
 ) -> Result<(), IndexError> {
     assert_eq!(v.len(), x.ncols(), "v has an entry per column of X");
     assert_eq!(out.len(), x.nrows(), "out has an entry per row of X");
-    rows.check(x.nrows(), "row")?;
-    cols.check(x.ncols(), "column")?;
-    let product = Product::new(x, v, rows, cols, Per::Row);
-    add_at(rows, out, |out| product.run(false, out));
-    Ok(())
+    add_product(x, v, rows, cols, Per::Row, out)
 }
 
 /// `out[cols] += (X - center)[rows, cols].T @ v[rows]`; `out` has an entry
@@ -957,10 +960,27 @@ pub fn transpose_matvec<F: SimdFloat>(
 ) -> Result<(), IndexError> {
     assert_eq!(v.len(), x.nrows(), "v has an entry per row of X");
     assert_eq!(out.len(), x.ncols(), "out has an entry per column of X");
+    add_product(x, v, rows, cols, Per::Column, out)
+}
+
+/// The body of [`matvec`] (`per` a row) and [`transpose_matvec`] (`per` a
+/// column), once the lengths are checked.
+fn add_product<F: SimdFloat>(
+    x: Centered<'_, F>,
+    v: &[F],
+    rows: Selection<'_>,
+    cols: Selection<'_>,
+    per: Per,
+    out: &mut [F],
+) -> Result<(), IndexError> {
     rows.check(x.nrows(), "row")?;
     cols.check(x.ncols(), "column")?;
-    let product = Product::new(x, v, rows, cols, Per::Column);
-    add_at(cols, out, |out| product.run(false, out));
+    let selection = match per {
+        Per::Row => rows,
+        Per::Column => cols,
+    };
+    let product = Product::new(x, v, rows, cols, per);
+    add_at(selection, out, |out| product.run(false, out));
     Ok(())
 }
 
