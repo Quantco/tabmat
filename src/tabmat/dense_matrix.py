@@ -19,6 +19,11 @@ from .util import (
 )
 
 
+def _as_columns(a: np.ndarray) -> np.ndarray:
+    """A 1-D array as a view with one column, a 2-D array as it is."""
+    return a[:, np.newaxis] if a.ndim == 1 else a
+
+
 class DenseMatrix(MatrixBase):
     """
     A ``numpy.ndarray`` subclass with several additional functions that allow
@@ -303,30 +308,33 @@ class DenseMatrix(MatrixBase):
             if kernel_cols is not None:
                 kernel_cols = set_up_rows_or_cols(kernel_cols, self.shape[1])
             fast_fnc = dense_transpose_matvec if transpose else dense_matvec
-
-            def kernel(v, into):
-                # Adds the product to ``into``, which has an entry per row
-                # (matvec) or per column (transpose_matvec) of the matrix.
-                fast_fnc(self._array, v, into, kernel_rows, kernel_cols, center=center)
-
+            # The kernels add to an array with an entry per row (matvec) or
+            # per column (transpose_matvec) of the matrix: ``out`` itself if
+            # it is one, a new one otherwise. One call per column of ``vec``;
+            # a 1-D ``vec`` is one column.
             axis_len = self.shape[1] if transpose else self.shape[0]
             shape = (axis_len, *vec.shape[1:])
             in_place = (
                 out is not None and out.dtype == self.dtype and out.shape == shape
             )
-            full = out if in_place else np.zeros(shape, self.dtype, order="F")
-            if vec.ndim == 1:
-                kernel(vec, full)
-            else:
-                for k in range(vec.shape[1]):
-                    kernel(vec[:, k], full[:, k])
+            target = out if in_place else np.zeros(shape, self.dtype, order="F")
+            vec_columns, target_columns = _as_columns(vec), _as_columns(target)
+            for k in range(vec_columns.shape[1]):
+                fast_fnc(
+                    self._array,
+                    vec_columns[:, k],
+                    target_columns[:, k],
+                    kernel_rows,
+                    kernel_cols,
+                    center=center,
+                )
             if out is not None:
                 if not in_place:
-                    out += full
+                    out += target
                 return out
             # Without ``out``, the result has the selected entries only.
             selected = kernel_cols if transpose else kernel_rows
-            return full if selected is None else full[selected]
+            return target if selected is None else target[selected]
         else:
             all_rows, all_cols = setup_restrictions(self.shape, rows, cols)
             subset = self._array[np.ix_(all_rows, all_cols)]
