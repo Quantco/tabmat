@@ -290,6 +290,29 @@ pub fn unzip<A: Copy, B: Copy, const N: usize>(pairs: [(A, B); N]) -> ([A; N], [
     (pairs.map(|p| p.0), pairs.map(|p| p.1))
 }
 
+/// A centered entry, squared if `SQUARE`: the term the lane kernels sum.
+#[inline(always)]
+fn square_if<F: SimdFloat, const SQUARE: bool>(centered: F) -> F {
+    if SQUARE {
+        centered * centered
+    } else {
+        centered
+    }
+}
+
+/// [`square_if`] for a vector of centered entries.
+#[inline(always)]
+fn square_vector_if<S: Simd, F: SimdFloat, const SQUARE: bool>(
+    simd: S,
+    centered: F::Vec<S>,
+) -> F::Vec<S> {
+    if SQUARE {
+        F::vmul(simd, centered, centered)
+    } else {
+        centered
+    }
+}
+
 /// `y[k] += sum_t (x[t][k] - c[t][k]) * a[t]` over `N` lanes `x[t]` of the
 /// length of `y`, the lanes added in order; the centered entry is squared
 /// first if `SQUARE`.
@@ -317,25 +340,19 @@ pub fn axpy_lanes<S: Simd, F: SimdFloat, C: Center<F>, const N: usize, const SQU
         let mut yk = *y;
         for t in 0..N {
             let centered = F::vsub(simd, xv[t][k], c[t].vector(simd, k));
-            let term = if SQUARE {
-                F::vmul(simd, centered, centered)
-            } else {
-                centered
-            };
-            yk = F::mul_add(simd, term, av[t], yk);
+            yk = F::mul_add(
+                simd,
+                square_vector_if::<S, F, SQUARE>(simd, centered),
+                av[t],
+                yk,
+            );
         }
         *y = yk;
     }
     for (k, y) in yt.iter_mut().enumerate() {
         let mut yk = *y;
         for t in 0..N {
-            let centered = xt[t][k] - c[t].tail::<S>(k);
-            let term = if SQUARE {
-                centered * centered
-            } else {
-                centered
-            };
-            yk += term * a[t];
+            yk += square_if::<F, SQUARE>(xt[t][k] - c[t].tail::<S>(k)) * a[t];
         }
         *y = yk;
     }
@@ -358,11 +375,7 @@ pub fn dot_lanes<S: Simd, F: SimdFloat, C: Center<F>, const N: usize, const SQUA
     let (xv, xt) = (xv.map(|v| &v[..wv.len()]), xt.map(|t| &t[..wt.len()]));
     let term = |t: usize, k: usize| {
         let centered = F::vsub(simd, xv[t][k], c[t].vector(simd, k));
-        if SQUARE {
-            F::vmul(simd, centered, centered)
-        } else {
-            centered
-        }
+        square_vector_if::<S, F, SQUARE>(simd, centered)
     };
     // One lane alone is bound by the latency of the multiply-add, hence the
     // two accumulators; with four lanes that is eight independent chains.
@@ -383,13 +396,7 @@ pub fn dot_lanes<S: Simd, F: SimdFloat, C: Center<F>, const N: usize, const SQUA
     let mut sums = acc.map(|acc| F::reduce_sum(simd, F::vadd(simd, acc[0], acc[1])));
     for (k, &w) in wt.iter().enumerate() {
         for t in 0..N {
-            let centered = xt[t][k] - c[t].tail::<S>(k);
-            let term = if SQUARE {
-                centered * centered
-            } else {
-                centered
-            };
-            sums[t] += term * w;
+            sums[t] += square_if::<F, SQUARE>(xt[t][k] - c[t].tail::<S>(k)) * w;
         }
     }
     sums
@@ -410,13 +417,7 @@ pub fn axpy_lanes_at<F: SimdFloat, C: Center<F>, const N: usize, const SQUARE: b
     for (y, e) in y.iter_mut().zip(entries) {
         let mut yk = *y;
         for t in 0..N {
-            let centered = x[t][e] - c[t].at(e);
-            let term = if SQUARE {
-                centered * centered
-            } else {
-                centered
-            };
-            yk += term * a[t];
+            yk += square_if::<F, SQUARE>(x[t][e] - c[t].at(e)) * a[t];
         }
         *y = yk;
     }
@@ -436,13 +437,7 @@ pub fn dot_lanes_at<F: SimdFloat, C: Center<F>, const N: usize, const SQUARE: bo
     for e in entries {
         let w = w[e];
         for t in 0..N {
-            let centered = x[t][e] - c[t].at(e);
-            let term = if SQUARE {
-                centered * centered
-            } else {
-                centered
-            };
-            sums[t] += term * w;
+            sums[t] += square_if::<F, SQUARE>(x[t][e] - c[t].at(e)) * w;
         }
     }
     sums
