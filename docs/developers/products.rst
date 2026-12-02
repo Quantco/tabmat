@@ -1,5 +1,5 @@
-The dense products (``kernels/dense.rs``)
-=========================================
+The dense products
+==================
 
 Three kernels of ``kernels/dense.rs`` are matrix-vector products:
 

@@ -1,5 +1,5 @@
-Heuristics and the measurements behind them
-===========================================
+Heuristics and measurements
+===========================
 
 This page lists every tuned constant and shape rule of the Rust kernels, with
 the measurements that justify it. It is the record: the source comments

@@ -1,6 +1,7 @@
-The categorical kernels (``kernels/categorical.rs``)
-====================================================
+The categorical kernels
+=======================
 
+The kernels of ``kernels/categorical.rs`` work on a ``CategoricalMatrix``.
 A ``CategoricalMatrix`` is stored as ``indices``: one ``int32`` per row, the
 column of that row's single nonzero entry (a one), or ``-1`` for a missing
 value. With ``drop_first`` the first category is the dropped reference

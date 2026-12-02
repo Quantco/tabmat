@@ -1,5 +1,7 @@
-The dense sandwich (``kernels/dense.rs``)
-=========================================
+The dense sandwich
+==================
+
+``sandwich`` in ``kernels/dense.rs`` computes
 
 .. code-block:: text
 

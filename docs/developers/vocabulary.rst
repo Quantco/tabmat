@@ -1,5 +1,5 @@
-The shared vocabulary (``kernels/mod.rs``)
-==========================================
+The shared vocabulary
+=====================
 
 ``kernels/mod.rs`` holds what the kernel families share. This page goes
 through it in the order the later pages need it. Nothing here is specific to
