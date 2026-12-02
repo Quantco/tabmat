@@ -226,7 +226,9 @@ pub trait Center<F: SimdFloat>: Copy {
     fn tail<S: Simd>(self, k: usize) -> F;
 }
 
-/// No centering.
+/// No centering, compiled away: a runtime zero center instead costs a
+/// subtraction per entry, 13% on a C-ordered `transpose_matvec` of
+/// `1000000 x 10` with a column subset at one thread.
 impl<F: SimdFloat> Center<F> for () {
     #[inline(always)]
     fn at(self, _: usize) -> F {
