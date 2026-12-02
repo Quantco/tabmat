@@ -618,12 +618,6 @@ impl<'a, F: Float> Centered<'a, F> {
         self.x.ncols()
     }
 
-    /// The center of column `col`: zero without a center.
-    #[inline(always)]
-    pub fn center_of(&self, col: usize) -> F {
-        self.center.map_or(F::default(), |c| c[col])
-    }
-
     /// Whether the columns of `X` are contiguous (Fortran order, or a view
     /// with unit row stride), so that [`Self::column_slice`] is available.
     pub fn col_contiguous(&self) -> bool {
@@ -642,11 +636,18 @@ impl<'a, F: Float> Centered<'a, F> {
 
     /// Packs the rows `rows` of column `col` of `X - center` into `dst`:
     /// this is how the sandwich makes a column contiguous whatever the layout
-    /// of `X`.
+    /// of `X`. The column is a lane with one center ([`Center`]), or with
+    /// none, in which case packing only copies.
     #[inline(always)]
-    pub fn pack_column(&self, col: usize, rows: &IndexBlock<'_>, dst: &mut [F]) {
-        let mu = self.center_of(col);
-        rows.pack(self.x.column(col), dst, |x| x - mu)
+    pub fn pack_column(&self, col: usize, rows: &IndexBlock<'_>, dst: &mut [F])
+    where
+        F: SimdFloat,
+    {
+        let lane = self.x.column(col);
+        match self.center {
+            Some(center) => rows.pack(lane, center[col], dst),
+            None => rows.pack(lane, (), dst),
+        }
     }
 }
 
@@ -684,17 +685,25 @@ impl<'a> IndexBlock<'a> {
         }
     }
 
-    /// Packs the entries of `lane` at the indices into `dst`, each through
-    /// `map`: `dst[k] = map(lane[get(k)])`.
+    /// Packs the centered entries of `lane` at the indices into `dst`:
+    /// `dst[k] = lane[get(k)] - center.at(get(k))`.
     #[inline(always)]
-    pub fn pack<F: Float>(&self, lane: ArrayView1<'_, F>, dst: &mut [F], map: impl Fn(F) -> F) {
+    pub fn pack<F: SimdFloat>(
+        &self,
+        lane: ArrayView1<'_, F>,
+        center: impl Center<F>,
+        dst: &mut [F],
+    ) {
         match self {
-            IndexBlock::Range(range) => Zip::from(dst)
-                .and(lane.slice(s![range.clone()]))
-                .for_each(|dst, &x| *dst = map(x)),
+            IndexBlock::Range(range) => {
+                let center = center.slice(range.clone());
+                Zip::indexed(dst)
+                    .and(lane.slice(s![range.clone()]))
+                    .for_each(|k, dst, &x| *dst = x - center.at(k))
+            }
             IndexBlock::Selected(selection) => {
                 for (dst, &i) in dst.iter_mut().zip(*selection) {
-                    *dst = map(lane[i.as_usize()]);
+                    *dst = lane[i.as_usize()] - center.at(i.as_usize());
                 }
             }
         }
@@ -702,12 +711,12 @@ impl<'a> IndexBlock<'a> {
 
     /// The entries of `src` at the indices: borrowed for a range, packed
     /// into `buf` for a selection.
-    pub fn values<'b, F: Float>(&self, src: &'b [F], buf: &'b mut Vec<F>) -> &'b [F] {
+    pub fn values<'b, F: SimdFloat>(&self, src: &'b [F], buf: &'b mut Vec<F>) -> &'b [F] {
         match self {
             IndexBlock::Range(range) => &src[range.clone()],
             IndexBlock::Selected(_) => {
                 buf.resize(self.len(), F::default());
-                self.pack(ArrayView1::from(src), buf, |x| x);
+                self.pack(ArrayView1::from(src), (), buf);
                 buf
             }
         }
@@ -1226,7 +1235,6 @@ mod tests {
             let plain = Centered { x, center: None };
             plain.pack_column(2, &IndexBlock::new(Selection::All, 2..4), &mut dst);
             assert_eq!(dst, [8.0, 11.0]);
-            assert_eq!(plain.center_of(2), 0.0);
         }
         let mut buf = Vec::new();
         assert_eq!(range.values(&data, &mut buf), &[1.0, 2.0]);
