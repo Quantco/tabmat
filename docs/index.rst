@@ -9,6 +9,7 @@ Please see the `project README <https://github.com/Quantco/tabmat>`_ for a broad
 
    Benchmarks <benchmarks>
    API Reference <api>
+   Developer guide <developers/index>
    Changelog <changelog>
 
 :ref:`genindex`
