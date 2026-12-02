@@ -32,9 +32,9 @@
 //!   columns with the `R` columns to its part of `out`, [`SWEEP_COLS`]
 //!   columns at a time;
 //! - each such stretch is tiled with register tiles of `IB x JB`
-//!   accumulators, see [`dot_tile`]: 4x4 where the instruction set has the
-//!   registers for it and 4x3 where it has not ([`tile_fits`]), 2 and 1 for
-//!   the remainders. The sweep over tile columns is clipped at the diagonal
+//!   accumulators, see [`dot_tile`]: as wide as the registers of the
+//!   instruction set allow ([`tile_fits`]; 4 rows by 6 columns with 32
+//!   registers, by 3 with 16), and narrower ones for the remainders. The sweep over tile columns is clipped at the diagonal
 //!   so that only the lower triangle is accumulated.
 //!
 //! That the two panels are the same columns, once with and once without
@@ -131,7 +131,7 @@ const PARALLEL_MIN_TERMS: usize = 1_000_000;
 ///
 /// `acc` is an `IB x JB` array of vector registers; the main loop loads one
 /// vector of each of the `IB + JB` columns per step and issues `IB * JB`
-/// fused multiply-adds (16 for the 4x4 tile, on 8 loads). The vectors are
+/// fused multiply-adds (24 for the 4x6 tile, on 10 loads). The vectors are
 /// then summed horizontally and the tails that do not fill a vector added.
 #[inline(always)]
 fn dot_tile<S: Simd, F: SimdFloat, const IB: usize, const JB: usize>(
@@ -168,12 +168,23 @@ fn dot_tile<S: Simd, F: SimdFloat, const IB: usize, const JB: usize>(
 
 /// Whether an `IB x JB` tile fits the vector registers of the instruction set
 /// `S`: its `IB * JB` accumulators and the `JB` vectors of `R` of a step,
-/// with a register left for one vector of `L` at a time. NEON and AVX-512 have 32 registers, which
-/// take the 4x4 tile; AVX2 and SSE have 16, where it does not fit: compiled
-/// for AVX2, its loop kept 6 of the 16 accumulators on the stack (44
-/// instructions with 12 stack moves per step), against none for the 4x3
-/// tile (23 instructions). Every entry of the result has its own
-/// accumulator, so the shape of the tile does not change the result.
+/// with a register left for one vector of `L` at a time.
+///
+/// NEON and AVX-512 have 32 registers, which take a tile of 4 rows and 6
+/// columns. On NEON that tile was 3-7% faster than the 4x4 one on sandwiches
+/// of 100 to 2000 columns, at one thread and at 12, and level with it on
+/// narrower ones: the 4x4 tile already keeps the multiply-add units busy,
+/// and the wider one needs fewer loads per multiply-add (24 on 10 loads
+/// against 16 on 8). Six rows by four columns and 5x5 fit as well and
+/// gained nothing.
+///
+/// AVX2 and SSE have 16 registers, where not even the 4x4 tile fits:
+/// compiled for AVX2, its loop kept 6 of the 16 accumulators on the stack
+/// (44 instructions with 12 stack moves per step), against none for the 4x3
+/// tile (23 instructions).
+///
+/// Every entry of the result has its own accumulator, so the shape of the
+/// tile does not change the result.
 #[inline(always)]
 const fn tile_fits<S: Simd>(ib: usize, jb: usize) -> bool {
     ib * jb + jb < S::REGISTER_COUNT
@@ -191,8 +202,8 @@ fn tiles(range: Range<usize>, width: usize) -> (StepBy<Range<usize>>, Range<usiz
 /// `out` at or below the diagonal, which passes through column `diag` of its
 /// row 0. `out` has a row per column of `l` and a column per column of `r`.
 /// The block is walked [`SWEEP_COLS`] columns at a time, each stretch
-/// covered with the largest register tiles that fit (4, 3, 2 or 1 on a
-/// side).
+/// covered with the largest register tiles that fit (4, 2 or 1 rows of up
+/// to 6 columns).
 ///
 /// This is the operation that `pulp` dispatches to the instruction set
 /// detected at run time. Everything below the dispatch is
@@ -235,6 +246,13 @@ impl<F: SimdFloat> TriangleBlock<'_, F> {
         let (tiled, rest) = tiles(rows, IB);
         for i in tiled {
             let cols = cols.start..cols.end.min(self.diag + i + IB);
+            // From the widest tile that fits the registers down to one
+            // column.
+            let cols = if tile_fits::<S>(IB, 6) {
+                self.tile_cols::<S, IB, 6>(simd, i, cols)
+            } else {
+                cols
+            };
             let cols = if tile_fits::<S>(IB, 4) {
                 self.tile_cols::<S, IB, 4>(simd, i, cols)
             } else {
