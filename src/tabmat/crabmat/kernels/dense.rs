@@ -112,6 +112,8 @@ const _: () = assert!(OUT_COL_BLOCK.is_multiple_of(OUT_ROW_BLOCK));
 
 /// Columns of `out` that a row block sweeps before it returns to its first
 /// row: the `R` columns of a sweep are reused for every row of tiles.
+/// Sweeping a whole column block was 4-9% slower on `100000 x 600` at 12
+/// threads, where every worker has its own `R` panel.
 const SWEEP_COLS: usize = 128;
 
 /// A sandwich of at most this many terms (rows of `X` times entries of the
