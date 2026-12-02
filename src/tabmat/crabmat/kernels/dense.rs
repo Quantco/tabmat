@@ -41,14 +41,15 @@
 //! most once per call.
 //!
 //! The walk ([`Sandwich::walk`]) is the same whichever level the threads
-//! split ([`Split`]), which depends on the shape. When `X` is tall and
-//! narrow, the threads split the blocks of rows of `X` statically, each
-//! walking its share with its own panels into its own partial `out`, and
-//! the partials are summed at the end in worker order ([`partial_sums`]):
-//! the result then depends on the number of threads but not on their
-//! timing, at the cost of one `out`-sized buffer per thread. Otherwise
-//! there is one walk whose panels are packed in parallel and whose blocks
-//! of rows of `out` are split between the threads.
+//! split ([`Split`]), which depends on the shape ([`Sandwich::split`]).
+//! Where there are enough rows, the threads split the blocks of rows of `X`
+//! statically, each walking its share with its own panels into its own
+//! partial `out`, and the partials are summed at the end in worker order
+//! ([`partial_sums`]): the result then depends on the number of threads but
+//! not on their timing, at the cost of one `out`-sized buffer per thread.
+//! Otherwise there is one walk whose panels are packed in parallel and
+//! whose blocks of rows of `out` are split between the threads. A small
+//! product runs on one thread.
 //!
 //! The register tile is written against the `pulp` crate: portable SIMD
 //! with runtime dispatch (NEON on aarch64, SSE/AVX2 chosen at run time on
@@ -110,6 +111,15 @@ const OUT_COL_BLOCK: usize = 16 * OUT_ROW_BLOCK;
 /// Columns of `out` that a row block sweeps before it returns to its first
 /// row: the `R` columns of a sweep are reused for every row of tiles.
 const SWEEP_COLS: usize = 128;
+
+/// A sandwich of at most this many terms (rows of `X` times entries of the
+/// lower triangle of `out`) runs on one thread. Waking the threads of an
+/// idle pool takes on the order of 0.1 ms, which is what this much work
+/// takes on one thread: measured with calls 0.3 ms apart on 12 threads,
+/// `2000 x 10` took 131 us against 32 us on one thread, `10000 x 10` 139
+/// against 127, `20000 x 10` 155 against 165 and `2000 x 50` 204 against
+/// 357.
+const PARALLEL_MIN_TERMS: usize = 1_000_000;
 
 // ---------------------------------------------------------------------------
 // Sandwich: the register tile
@@ -300,6 +310,33 @@ impl<F: SimdFloat> Sandwich<'_, '_, F> {
         Blocks::new(out_cols.start..self.n_cols, OUT_ROW_BLOCK)
     }
 
+    /// Which level `threads` threads split.
+    ///
+    /// Splitting the rows of `X` needs no coordination inside the walk and
+    /// is the faster of the two wherever it can use the threads; splitting
+    /// the rows of `out` forks and joins three times per step. Measured on
+    /// 12 threads, the rows of `X` were 3.6x faster on `2000 x 100`, 1.6x
+    /// on `4000 x 300` and 1.2x on `8000 x 600`. Two things speak against
+    /// it. Every worker needs its own copy of `out`, so the copies together
+    /// should not be larger than the part of `X` that is read: with more
+    /// than that the two were level or the rows of `out` ahead (1.15x on
+    /// `4000 x 2000`). And there must be enough blocks of rows of `X` for
+    /// the threads, compared with what the rows of `out` offer: with two
+    /// blocks the rows of `out` were 2x faster (`1000 x 400`).
+    fn split(&self, threads: usize) -> Split {
+        let n_rows = self.x_row_blocks.len_indices();
+        let x_blocks = self.x_row_blocks.len();
+        let out_blocks = self.n_cols.div_ceil(OUT_ROW_BLOCK);
+        let workers = x_blocks.min(threads);
+        let copies_fit = workers * self.n_cols <= n_rows;
+        let enough_blocks = 2 * x_blocks >= out_blocks.min(threads);
+        if threads == 1 || (copies_fit && enough_blocks) {
+            Split::XRows
+        } else {
+            Split::OutRows
+        }
+    }
+
     /// Whether the columns of a row block can be read from `X` in place:
     /// they are contiguous, complete and not centered.
     fn reads_x_in_place(&self) -> bool {
@@ -393,12 +430,15 @@ pub fn sandwich<F: SimdFloat>(
         x_row_blocks: Blocks::new(0..n_rows, X_ROW_BLOCK),
         out_col_blocks: Blocks::new(0..n_cols, OUT_COL_BLOCK),
     };
-    // More blocks of rows of `X` than of rows of `out`: split the former.
-    let (split, n_workers) = if n_rows / X_ROW_BLOCK > n_cols / OUT_ROW_BLOCK {
-        let threads = rayon::current_num_threads();
-        (Split::XRows, plan.x_row_blocks.len().min(threads))
+    let terms = n_rows.saturating_mul(n_cols * (n_cols + 1) / 2);
+    let threads = if terms > PARALLEL_MIN_TERMS {
+        rayon::current_num_threads()
     } else {
-        (Split::OutRows, 1)
+        1
+    };
+    let (split, n_workers) = match plan.split(threads) {
+        Split::XRows => (Split::XRows, plan.x_row_blocks.len().min(threads)),
+        Split::OutRows => (Split::OutRows, 1),
     };
     let arch = Arch::new();
     partial_sums(n_workers, out, |w, out| {
@@ -418,9 +458,12 @@ fn square<F>(out: &mut [F], n: usize) -> ArrayViewMut2<'_, F> {
 // Matrix-vector products
 // ---------------------------------------------------------------------------
 
-/// Products of more entries than this run in parallel; below, starting the
-/// threads costs more than the product.
-const PARALLEL_MIN_WORK: usize = 100_000;
+/// Products of more entries than this run in parallel; below, waking the
+/// threads costs more than the product. Measured with calls 0.3 ms apart on
+/// 12 threads: a product of 200 000 entries took 170-190 us in parallel
+/// against 50-120 us on one thread, one of 500 000 entries 150-180 us
+/// against 115-290 us, one of a million 180-230 us against 330-430 us.
+const PARALLEL_MIN_WORK: usize = 500_000;
 
 /// Entries per block when a product walks its lanes in blocks of entries:
 /// short enough for the block of the vector that the lanes share to stay in
@@ -935,7 +978,7 @@ mod tests {
         // the rows of `out`, odd sizes that exercise the 2x2 and 1x1
         // remainder tiles, and one with several sweeps and column blocks of
         // `out`.
-        for &(n, m) in &[(3000usize, 7usize), (600, 70), (131, 37), (45, 531)] {
+        for &(n, m) in &[(40000usize, 7usize), (600, 70), (131, 37), (45, 531)] {
             let data = Array2::from_shape_vec((n, m), rng.values(n * m, 5.0)).unwrap();
             let d = rng.values(n, 1.5);
             let center: Vec<f64> = (0..m).map(|j| data.column(j).mean().unwrap()).collect();
@@ -988,7 +1031,7 @@ mod tests {
     #[test]
     fn matvec_kernels_match_reference() {
         let mut rng = Rng::new(12);
-        for &(n, m) in &[(5000usize, 30usize), (300, 9), (2500, 257), (40000, 6)] {
+        for &(n, m) in &[(5000usize, 30usize), (300, 9), (2500, 257), (100_000, 6)] {
             let data = Array2::from_shape_vec((n, m), rng.values(n * m, 5.0)).unwrap();
             let v_rows = rng.values(n, 0.0);
             let v_cols = rng.values(m, 0.0);
@@ -1060,7 +1103,7 @@ mod tests {
     fn transpose_square_dot_weights_matches_reference() {
         let mut rng = Rng::new(13);
         // (n, m): small, tall enough for blocks of entries, and wide
-        for &(n, m) in &[(700usize, 11usize), (30000, 5), (300, 450)] {
+        for &(n, m) in &[(700usize, 11usize), (120_000, 5), (1500, 450)] {
             let data = Array2::from_shape_vec((n, m), rng.values(n * m, 2.0)).unwrap();
             let w = rng.values(n, 1.0);
             let shift = rng.values(m, 2.0);
