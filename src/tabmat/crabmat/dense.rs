@@ -19,7 +19,7 @@ use pyo3::prelude::*;
 use crate::boundary::{
     exact_vector, for_float, ro_slice, rw_array, vector, with_rw_slice, Arg, PyFloat,
 };
-use crate::kernels::dense as kernels;
+use crate::kernels::dense::{self as kernels, Per};
 use crate::kernels::{Centered, Selection, SimdFloat};
 
 /// `(x[rows, cols] - center[cols]).T @ diag(d[rows]) @ (x[rows, cols] - center[cols])`
@@ -78,7 +78,6 @@ fn sandwich_of<'py, F: PyFloat + SimdFloat>(
 #[pyfunction]
 #[pyo3(signature = (x, v, out, rows = None, cols = None, center = None))]
 fn matvec<'py>(
-    py: Python<'py>,
     x: &Bound<'py, PyAny>,
     v: &Bound<'py, PyAny>,
     out: &Bound<'py, PyAny>,
@@ -86,7 +85,7 @@ fn matvec<'py>(
     cols: Option<Arg<'py, i32>>,
     center: Option<&Bound<'py, PyAny>>,
 ) -> PyResult<()> {
-    for_float!(x, "X", F => product::<F, false>(py, x.extract()?, v, out, rows, cols, center))
+    for_float!(x, "X", F => product::<F>(x.extract()?, v, out, rows, cols, center, Per::Row))
 }
 
 /// `out[cols] += (x[rows, cols] - center[cols]).T @ v[rows]`, in place:
@@ -95,7 +94,6 @@ fn matvec<'py>(
 #[pyfunction]
 #[pyo3(signature = (x, v, out, rows = None, cols = None, center = None))]
 fn transpose_matvec<'py>(
-    py: Python<'py>,
     x: &Bound<'py, PyAny>,
     v: &Bound<'py, PyAny>,
     out: &Bound<'py, PyAny>,
@@ -103,21 +101,25 @@ fn transpose_matvec<'py>(
     cols: Option<Arg<'py, i32>>,
     center: Option<&Bound<'py, PyAny>>,
 ) -> PyResult<()> {
-    for_float!(x, "X", F => product::<F, true>(py, x.extract()?, v, out, rows, cols, center))
+    for_float!(x, "X", F => product::<F>(x.extract()?, v, out, rows, cols, center, Per::Column))
 }
 
-/// `matvec`, or `transpose_matvec` if `TRANSPOSE`.
-fn product<'py, F: PyFloat + SimdFloat, const TRANSPOSE: bool>(
-    py: Python<'py>,
+/// `matvec` (`Per::Row`) or `transpose_matvec` (`Per::Column`).
+fn product<'py, F: PyFloat + SimdFloat>(
     x: PyReadonlyArray2<'py, F>,
     v: &Bound<'py, PyAny>,
     out: &Bound<'py, PyAny>,
     rows: Option<Arg<'py, i32>>,
     cols: Option<Arg<'py, i32>>,
     center: Option<&Bound<'py, PyAny>>,
+    per: Per,
 ) -> PyResult<()> {
+    let py = x.py();
     let (n, m) = (x.shape()[0], x.shape()[1]);
-    let (v_len, out_len) = if TRANSPOSE { (n, m) } else { (m, n) };
+    let (v_len, out_len) = match per {
+        Per::Row => (m, n),
+        Per::Column => (n, m),
+    };
     let v = exact_vector::<F>(v, v_len, "v")?;
     let center = center.map(|c| vector::<F>(c, m, "center")).transpose()?;
     let (v, center) = (ro_slice(&v), center.as_ref().map(|c| ro_slice(c)));
@@ -126,10 +128,9 @@ fn product<'py, F: PyFloat + SimdFloat, const TRANSPOSE: bool>(
     // The axis that is summed over is unordered; along the other one the
     // list says where the result goes.
     let (rows, cols) = (rows.as_deref(), cols.as_deref());
-    let (rows, cols) = if TRANSPOSE {
-        (Selection::unordered(rows, n), Selection::ordered(cols))
-    } else {
-        (Selection::ordered(rows), Selection::unordered(cols, m))
+    let (rows, cols) = match per {
+        Per::Row => (Selection::ordered(rows), Selection::unordered(cols, m)),
+        Per::Column => (Selection::unordered(rows, n), Selection::ordered(cols)),
     };
     let x = Centered {
         x: x.as_array(),
@@ -143,13 +144,7 @@ fn product<'py, F: PyFloat + SimdFloat, const TRANSPOSE: bool>(
                 out.len()
             )));
         }
-        py.detach(|| {
-            if TRANSPOSE {
-                kernels::transpose_matvec(x, &v, rows, cols, out)
-            } else {
-                kernels::matvec(x, &v, rows, cols, out)
-            }
-        })?;
+        py.detach(|| kernels::product(x, &v, rows, cols, per, out))?;
         Ok(())
     })
 }
