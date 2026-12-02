@@ -71,8 +71,10 @@ def _assert_close_to(actual, expected, dtype):
     )
 
 
-# (3000, 40) takes the k-parallel path, (700, 600) the other one with several
-# column blocks, and (7, 3) only the remainder loops.
+# (3000, 40) splits the rows of X between the threads, (700, 600) has several
+# column blocks and splits the rows of out on more than four threads (the rows
+# of X on fewer), and (7, 3) only reaches the remainder tiles. The restricted
+# variants are smaller; the kernel tests pin which split each shape takes.
 @pytest.mark.parametrize("shape", [(3000, 40), (700, 600), (7, 3)])
 @pytest.mark.parametrize("order", ["C", "F"])
 @pytest.mark.parametrize("dtype", [np.float64, np.float32])
@@ -184,7 +186,7 @@ def dense_matvec(X, v, rows=None, cols=None, center=None):
     return _dense_product(dense.matvec, X, v, rows, cols, center)
 
 
-def dense_rmatvec(X, v, rows=None, cols=None, center=None):
+def dense_transpose_matvec(X, v, rows=None, cols=None, center=None):
     return _dense_product(dense.transpose_matvec, X, v, rows, cols, center)
 
 
@@ -196,7 +198,7 @@ def dense_rmatvec(X, v, rows=None, cols=None, center=None):
 @pytest.mark.parametrize("order", ["C", "F"])
 @pytest.mark.parametrize("dtype", [np.float64, np.float32])
 @pytest.mark.parametrize("restrict", ["none", "rows", "cols", "both"])
-@pytest.mark.parametrize("transpose", [False, True], ids=["matvec", "rmatvec"])
+@pytest.mark.parametrize("transpose", [False, True], ids=["matvec", "transpose_matvec"])
 def test_dense_matvec_center(shape, order, dtype, restrict, transpose):
     rng = np.random.default_rng(1)
     n, m = shape
@@ -211,7 +213,9 @@ def test_dense_matvec_center(shape, order, dtype, restrict, transpose):
         cols = rng.permutation(m)[: max(1, m // 2)].astype(np.int32)
     v = rng.standard_normal(n if transpose else m).astype(dtype)
 
-    out = (dense_rmatvec if transpose else dense_matvec)(X, v, rows, cols, center)
+    out = (dense_transpose_matvec if transpose else dense_matvec)(
+        X, v, rows, cols, center
+    )
 
     r = np.arange(n) if rows is None else rows
     c = np.arange(m) if cols is None else cols
@@ -220,7 +224,7 @@ def test_dense_matvec_center(shape, order, dtype, restrict, transpose):
     _assert_close_to(out, Xc.T @ v64[r] if transpose else Xc @ v64[c], dtype)
 
 
-@pytest.mark.parametrize("transpose", [False, True], ids=["matvec", "rmatvec"])
+@pytest.mark.parametrize("transpose", [False, True], ids=["matvec", "transpose_matvec"])
 @pytest.mark.parametrize("restrict", [False, True])
 @pytest.mark.parametrize("centered", [False, True])
 @pytest.mark.parametrize("with_out", [False, True])
@@ -253,7 +257,7 @@ def test_dense_product_promotes_like_numpy(transpose, restrict, centered, with_o
     np.testing.assert_allclose(res, expected, rtol=1e-10, atol=1e-12)
 
 
-@pytest.mark.parametrize("transpose", [False, True], ids=["matvec", "rmatvec"])
+@pytest.mark.parametrize("transpose", [False, True], ids=["matvec", "transpose_matvec"])
 @pytest.mark.parametrize("n_vectors", [None, 3])
 @pytest.mark.parametrize("out_kind", ["F", "C", "strided", "other_dtype"])
 def test_dense_product_adds_to_out_of_any_layout(transpose, n_vectors, out_kind):
@@ -323,8 +327,8 @@ def test_centered_kernels_zero_center_match_uncentered():
         rtol=1e-13,
     )
     np.testing.assert_allclose(
-        dense_rmatvec(B, d, rows, all_cols, center=zeros),
-        dense_rmatvec(B, d, rows, all_cols),
+        dense_transpose_matvec(B, d, rows, all_cols, center=zeros),
+        dense_transpose_matvec(B, d, rows, all_cols),
         rtol=1e-13,
     )
     np.testing.assert_array_equal(

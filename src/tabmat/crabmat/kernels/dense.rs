@@ -1,83 +1,27 @@
 //! Kernels for `tabmat.DenseMatrix`: the sandwich product
-//! `X.T @ diag(d) @ X`, the matrix-vector products `X[rows, cols] @ v` and
-//! `X[rows, cols].T @ v`, and the weighted column sums of squares used for
-//! standardisation.
+//! `X.T @ diag(d) @ X` ([`sandwich`]), the matrix-vector products
+//! `X[rows, cols] @ v` and `X[rows, cols].T @ v` ([`matvec`],
+//! [`transpose_matvec`]), and the weighted column sums of squares of the
+//! standardisation ([`weighted_square_sums`]).
 //!
-//! `X` is read in place whatever its layout: the kernels index it through
-//! an `ndarray` view with runtime strides, so C order, Fortran order and
-//! non-contiguous arrays are all accepted without a copy. It may be
-//! `float32` or `float64`, with `rows` and `cols` index arrays selecting a
-//! row and column subset. All three products take an optional per-column
-//! `center` and compute with `X - center` ([`Centered`]), subtracting it
-//! as the data is read: `StandardizedMatrix` relies on this to stay accurate
-//! for columns whose mean is large relative to their spread. A zero center
-//! gives the uncentered product exactly.
+//! `X` is any `ndarray` view, read in place (C order, Fortran order or
+//! strided), of `float32` or `float64`, with optional row and column subsets
+//! ([`Selection`]) and an optional per-column center that is subtracted as
+//! the data is read ([`Centered`]). The SIMD code is written against the
+//! `pulp` crate, which picks the instruction set at run time. Results depend
+//! on the number of threads but not on their timing.
 //!
-//! # The sandwich product
+//! The file, in order:
 //!
-//! [`sandwich`] is a blocked kernel in the style of BLIS for
-//! `out = X[rows, cols].T @ diag(d[rows]) @ X[rows, cols]`, computing only the
-//! lower triangle of `out` and mirroring it at the end:
+//! - the sandwich: its block sizes; the register tile ([`dot_tile`],
+//!   [`tile_fits`], [`TriangleBlock`]); the walk over the blocks and how the
+//!   threads split it ([`Sandwich::walk`], [`Split`]); [`sandwich`];
+//! - the matrix-vector products: the walk over the lanes of `X` ([`Product`],
+//!   [`LaneBlock`]) and the axis it is cut along ([`BlockAxis`]); [`matvec`],
+//!   [`transpose_matvec`] and [`weighted_square_sums`].
 //!
-//! - for each block of [`X_ROW_BLOCK`] selected rows of `X`, the selected,
-//!   centered columns over those rows are made contiguous: the `L` panel, one
-//!   slice per column of `out`. A column is packed
-//!   ([`Centered::pack_column`]), or simply borrowed from `X` when `X`
-//!   already holds it like that (contiguous columns, all rows, no center);
-//! - for each block of [`OUT_COL_BLOCK`] columns of `out`, the `L` columns
-//!   of the block times `d` are packed into the `R` panel, a contiguous
-//!   multiply;
-//! - for each block of [`OUT_ROW_BLOCK`] rows of `out` at or below the
-//!   diagonal, [`TriangleBlock`] adds the dot products of the block's `L`
-//!   columns with the `R` columns to its part of `out`, [`SWEEP_COLS`]
-//!   columns at a time;
-//! - each such stretch is tiled with register tiles of `IB x JB`
-//!   accumulators, see [`dot_tile`]: as wide as the registers of the
-//!   instruction set allow ([`tile_fits`]; 4 rows by 6 columns with 32
-//!   registers, by 3 with 16), and narrower ones for the remainders. The sweep over tile columns is clipped at the diagonal
-//!   so that only the lower triangle is accumulated.
-//!
-//! That the two panels are the same columns, once with and once without
-//! `d`, is what keeps the packing cheap: every entry of `X` is gathered at
-//! most once per call.
-//!
-//! The walk ([`Sandwich::walk`]) is the same whichever level the threads
-//! split ([`Split`]), which depends on the shape ([`Split::new`]).
-//! Where there are enough rows, the threads split the blocks of rows of `X`
-//! statically, each walking its share with its own panels into its own
-//! partial `out`, and the partials are summed at the end in worker order
-//! ([`partial_sums`]): the result then depends on the number of threads but
-//! not on their timing, at the cost of one `out`-sized buffer per thread.
-//! Otherwise there is one walk whose panels are packed in parallel and
-//! whose blocks of rows of `out` are split between the threads. A small
-//! product runs on one thread.
-//!
-//! The register tile is written against the `pulp` crate: portable SIMD
-//! with runtime dispatch (NEON on aarch64; AVX-512, AVX2 or scalar code
-//! chosen at run time on x86-64) on stable Rust, so one tile serves every
-//! target. Scratch panels are plain `Vec`s: the vector loads need no
-//! alignment, and a paired measurement showed 64-byte aligned buffers to
-//! make no difference.
-//!
-//! # The matrix-vector products
-//!
-//! [`matvec`], [`transpose_matvec`] and the weighted sums of squares are one
-//! walk over
-//! the *lanes* of `X`, its contiguous direction (the columns for Fortran
-//! order, the rows for C order), with two kernels ([`Product`]): a dot
-//! product along every lane, or the sum of the lanes across them, four lanes
-//! at a time. `matvec` on rows is `transpose_matvec` on columns and the other
-//! way round, and the sums of squares are `transpose_matvec` with squared
-//! entries. Lanes
-//! whose entries are a contiguous range are read as slices by the SIMD
-//! kernels ([`dot_lanes`], [`axpy_lanes`]), others entry by entry
-//! ([`dot_lanes_at`], [`axpy_lanes_at`]) with the same arithmetic per lane.
-//!
-//! The walk is cut into blocks along the longer direction of the lanes and
-//! the blocks split between the threads; where the blocks all add to the same
-//! result, the workers' partial results are summed in worker order. Small
-//! products run on one thread, since starting the threads would cost more
-//! than the product.
+//! The measurements behind the constants and shape rules are in the
+//! developer guide (`docs/developers/heuristics.rst`).
 
 use std::iter::StepBy;
 use std::ops::Range;
@@ -118,17 +62,9 @@ const SWEEP_COLS: usize = 128;
 
 /// A sandwich of at most this many terms (rows of `X` times entries of the
 /// lower triangle of `out`) runs on one thread: waking the threads of an
-/// idle pool costs what this much work takes on one thread.
-///
-/// That cost depends on the machine. Measured with calls 0.3 ms apart
-/// (medians, one thread against all): on an Apple M-series with 12 threads
-/// it is about 0.1 ms, `20000 x 10` (1.1M terms) took 103 us against 130
-/// and `2000 x 50` (2.6M) 129 against 90. On a Xeon with 16 threads whose
-/// idle cores drop into C6 (190 us to wake) it is 0.3-0.9 ms, and one
-/// thread still won at 6M terms (`5000 x 50`, 357 us against 504); with C6
-/// disabled that machine broke even near 1M terms. The value is where the
-/// first machine breaks even, so the second gives up to 0.3 ms on products
-/// between this and about 10M terms.
+/// idle pool costs what this much work takes on one thread, about 0.1 ms
+/// on an Apple M-series with 12 threads (machines whose idle cores sleep
+/// deeper break even later).
 const PARALLEL_MIN_TERMS: usize = 2_000_000;
 
 // ---------------------------------------------------------------------------
@@ -186,18 +122,10 @@ fn dot_tile<S: Simd, F: SimdFloat, const IB: usize, const JB: usize>(
 /// `S`: its `IB * JB` accumulators and the `JB` vectors of `R` of a step,
 /// with a register left for one vector of `L` at a time.
 ///
-/// NEON and AVX-512 have 32 registers, which take a tile of 4 rows and 6
-/// columns. On NEON that tile was 3-7% faster than the 4x4 one on sandwiches
-/// of 100 to 2000 columns, at one thread and at 12, and level with it on
-/// narrower ones: the 4x4 tile already keeps the multiply-add units busy,
-/// and the wider one needs fewer loads per multiply-add (24 on 10 loads
-/// against 16 on 8). Six rows by four columns and 5x5 fit as well and
-/// gained nothing.
-///
-/// AVX2 and SSE have 16 registers, where not even the 4x4 tile fits:
-/// compiled for AVX2, its loop kept 6 of the 16 accumulators on the stack
-/// (44 instructions with 12 stack moves per step), against none for the 4x3
-/// tile (23 instructions).
+/// With 32 registers (NEON, AVX-512) that is 4 rows by 6 columns, 3-7%
+/// faster than 4x4 on NEON since it needs fewer loads per multiply-add;
+/// with 16 (AVX2, SSE) it is 4x3, as a 4x4 tile keeps some of its
+/// accumulators on the stack.
 ///
 /// Every entry of the result has its own accumulator, so the shape of the
 /// tile does not change the result.
@@ -220,7 +148,8 @@ fn whole_steps(range: Range<usize>, width: usize) -> (StepBy<Range<usize>>, Rang
 /// row 0. `out` has a row per column of `l` and a column per column of `r`.
 /// The block is walked [`SWEEP_COLS`] columns at a time, each stretch
 /// covered with the largest register tiles that fit (4, 2 or 1 rows of up
-/// to 6 columns).
+/// to 6 columns): every entry of `out` has its own accumulator, so the
+/// tiles do not change the result.
 ///
 /// This is the operation that `pulp` dispatches to the instruction set
 /// detected at run time. Everything below the dispatch is
@@ -250,9 +179,10 @@ impl<F: SimdFloat> WithSimd for TriangleBlock<'_, F> {
 impl<F: SimdFloat> TriangleBlock<'_, F> {
     /// The rows `rows` of the columns `cols` of the block in tiles `IB` rows
     /// high, each row of tiles in the widest tiles that fit the columns and
-    /// the registers ([`tile_fits`]); returns the rows that are left over. Only the lower triangle is computed: the
-    /// sweep over the columns of the rows `i..i + IB` stops at the end of
-    /// the tile that holds their diagonal entries.
+    /// the registers ([`tile_fits`]); returns the rows that are left over.
+    /// Only the lower triangle is computed: the sweep over the columns of
+    /// the rows `i..i + IB` stops at the end of the tile that holds their
+    /// diagonal entries.
     #[inline(always)]
     fn tile_rows<S: Simd, const IB: usize>(
         &mut self,
@@ -333,7 +263,9 @@ struct Sandwich<'x, 'a, F> {
     out_col_blocks: Blocks,
 }
 
-/// Which level of the sandwich walk the threads split.
+/// Which level of the sandwich walk ([`Sandwich::walk`]) the threads split.
+/// Either way an entry of `out` gets the contributions of the blocks of rows
+/// of `X` in a fixed order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Split {
     /// The blocks of rows of `X`, for a tall and narrow `X`: every worker
@@ -351,19 +283,12 @@ impl Split {
     /// Which level `threads` threads split in a sandwich of `n_rows`
     /// selected rows and `n_cols` selected columns.
     ///
-    /// Splitting the rows of `X` needs no coordination inside the walk and
-    /// is the faster of the two wherever it can use the threads; splitting
-    /// the rows of `out` forks and joins three times per step. Measured on
-    /// 12 threads, the rows of `X` were 3.6x faster on `2000 x 100`, 1.6x
-    /// on `4000 x 300` and 1.2x on `8000 x 600`. Two things speak against
-    /// it. Every worker needs its own copy of `out`, so the copies together
-    /// should not be more than twice the part of `X` that is read: with
-    /// more than that the two were level or the rows of `out` ahead (1.15x
-    /// on `4000 x 2000`); up to it the rows of `X` were level on that
-    /// machine and ahead on a Xeon with 16 threads (2.3x on `8000 x 600`,
-    /// 1.2x on `6000 x 1000`). And there must be enough blocks of rows of `X` for
-    /// the threads, compared with what the rows of `out` offer: with two
-    /// blocks the rows of `out` were 2x faster (`1000 x 400`).
+    /// The rows of `X`, which need no coordination inside the walk (3.6x
+    /// faster than the rows of `out` on `2000 x 100` at 12 threads), unless
+    /// the workers' copies of `out` would be more than twice the part of
+    /// `X` that is read, or there are fewer than half as many blocks of rows
+    /// of `X` as there are blocks of rows of `out` for the threads (at most
+    /// one per thread).
     fn new(n_rows: usize, n_cols: usize, threads: usize) -> Self {
         let x_blocks = n_rows.div_ceil(X_ROW_BLOCK);
         let out_blocks = n_cols.div_ceil(OUT_ROW_BLOCK);
@@ -397,15 +322,11 @@ impl<F: SimdFloat> Sandwich<'_, '_, F> {
     /// Whether the columns of a row block can be read from `X` in place:
     /// they are contiguous, complete and not centered.
     ///
-    /// A centered product cannot borrow its `L` columns, since they differ
-    /// from `X` by the center, so it packs them and pays a second pass over
-    /// the packed data for `R`: 20-40% on narrow Fortran-ordered matrices on
-    /// the one machine this was measured on, nothing on wide ones.
-    /// Subtracting the center inside the register tile instead would let
-    /// narrow centered products borrow too, but it costs 4-15% on wide ones
-    /// and so needs a threshold on the number of columns, which was only
-    /// measured on one Apple Silicon machine. It was left out; there may be
-    /// gains there once there are timings on x86.
+    /// A centered product packs its `L` columns, since they differ from `X`
+    /// by the center, which costs 20-40% on narrow Fortran-ordered
+    /// matrices. Subtracting the center in the register tile instead would
+    /// avoid that but slows wide products down; it was left out until there
+    /// are timings on x86 to choose a threshold from.
     fn reads_x_in_place(&self) -> bool {
         matches!(self.rows, Selection::All) && self.x.center.is_none() && self.x.col_contiguous()
     }
@@ -415,14 +336,16 @@ impl<F: SimdFloat> Sandwich<'_, '_, F> {
     /// lower triangle of `out`; with `parallel`, the panels are packed and
     /// the row blocks of `out` walked by rayon's threads ([`Split::OutRows`]).
     ///
-    /// For each block of rows of `X`, the selected columns of `X - center`
-    /// over those rows are made contiguous (`l`: packed, or borrowed from
-    /// `X` where it holds them like that already). Then, for each column
-    /// block of `out`, its columns of `l` times `d` are packed (`r`), and
-    /// every row block of `out` from the diagonal down adds the products of
-    /// its columns of `l` with `r` to its part of `out`
-    /// ([`TriangleBlock`]). An entry of `out` gets the contributions of the
-    /// blocks of rows of `X` in order, whatever the split.
+    /// A blocked walk in the style of BLIS that computes only the lower
+    /// triangle (the caller mirrors it). For each block of [`X_ROW_BLOCK`]
+    /// rows of `X`, the selected columns of `X - center` over those rows
+    /// are made contiguous (the `L` panel: packed, or borrowed from `X`
+    /// where it holds them like that already). Then, for each block of
+    /// [`OUT_COL_BLOCK`] columns of `out`, its columns of `L` times `d` are
+    /// packed (the `R` panel), and every block of [`OUT_ROW_BLOCK`] rows of
+    /// `out` from the diagonal down adds the products of its columns of `L`
+    /// with `R` to its part of `out` ([`TriangleBlock`]). Since `R` is `L`
+    /// times `d`, every entry of `X` is gathered at most once per call.
     fn walk(
         &self,
         arch: Arch,
@@ -514,10 +437,8 @@ pub fn sandwich<F: SimdFloat>(
     } else {
         1
     };
-    // With `XRows` the workers split the rows of `X`, each sums their terms
-    // into a partial result, and the partials are added up. With `OutRows`
-    // there is one worker over all the rows, and `walk` splits the rows of
-    // the result between the threads instead.
+    // One worker per share of the rows of `X`, or one walk that splits the
+    // rows of `out` inside.
     let split = Split::new(n_rows, n_cols, threads);
     let n_workers = match split {
         Split::XRows => plan.x_row_blocks.len().min(threads),
@@ -540,14 +461,8 @@ pub fn sandwich<F: SimdFloat>(
 // ---------------------------------------------------------------------------
 
 /// Products of more entries than this run in parallel; below, waking the
-/// threads costs more than the product. Measured with calls 0.3 ms apart
-/// (medians, one thread against all) on an Apple M-series with 12 threads:
-/// a product of 500 000 entries took 60-150 us against 110-160 us in
-/// parallel, one of a million 120-160 us against 110-180 us, one of two
-/// million 270-470 us against 190-260 us. A Xeon with 16 threads whose idle
-/// cores drop into C6 breaks even at the same size: 170 us against 270-960
-/// us for 500 000 entries, 310 against 160-320 for a million, 630 against
-/// 350 for two million (with C6 disabled it wins from 500 000 on).
+/// threads costs more than the product (both an Apple M-series with 12
+/// threads and a Xeon with 16 broke even near a million entries).
 const PARALLEL_MIN_WORK: usize = 1_000_000;
 
 /// Entries per block when a product walks its lanes in blocks of entries:
@@ -724,26 +639,11 @@ impl BlockAxis {
     /// to a dot product. Along the other axis every worker accumulates into
     /// a copy of the whole result. The owning axis is used unless the other
     /// one has far more blocks to offer, and how far depends on what the
-    /// copies cost.
-    ///
-    /// Adding lanes up in blocks of lanes costs a copy of a result as long
-    /// as a lane per worker and three passes over it per block, so the
-    /// entries are split from two blocks of them on, unless there are more
-    /// than 32 times as many groups of four lanes. Measured in parallel
-    /// against the blocks of lanes: 2.5-6.8x faster on `45000 x 12` to
-    /// `50000 x 100` on a Xeon with 16 threads (where the blocks of lanes
-    /// were slower than one thread) and 1.4-2.7x on an Apple M-series with
-    /// 12; from `10000 x 500` (3 blocks of entries, 125 groups) on, the
-    /// lanes were up to 2x ahead on the Xeon.
-    ///
-    /// Reducing lanes in blocks of entries only costs a copy of a result
-    /// with an entry per lane, so there the lanes are split unless there
-    /// are more than twice as many blocks of entries as groups of lanes:
-    /// the entries were 1.5-2.8x faster on 10 to 16 lanes of 40 000 to
-    /// 200 000 entries, the lanes 1.2-3.5x on 48 to 400 lanes of 8000 to
-    /// 100 000. Very long lanes are where the machines disagree
-    /// (`1000000 x 40`: the entries 1.5x ahead on the Xeon, the lanes 1.2x
-    /// on the M-series).
+    /// copies cost: lanes added up are split by entries from two blocks of
+    /// them on, unless there are more than 32 times as many groups of four
+    /// lanes (2.5-6.8x faster than blocks of lanes on `45000 x 12` to
+    /// `50000 x 100` with 16 threads); dot products are split by lanes
+    /// unless there are more than twice as many blocks of entries as groups.
     ///
     /// One thread walks blocks of entries wherever a lane has a block of
     /// them, which keeps the block of the vector that the lanes share in
@@ -775,22 +675,16 @@ enum Per {
     Column,
 }
 
-/// A matrix-vector product with `X - center`, set up along the lanes of
+/// A matrix-vector product with `X - center`, set up along the *lanes* of
 /// `X`: its columns if they are contiguous, its rows otherwise.
 ///
-/// In terms of lanes there are only two products. Along the lanes, every
-/// lane is reduced to a dot product with the vector: that is
-/// `transpose_matvec` when
-/// the lanes are columns and `matvec` when they are rows. Across them, the
-/// lanes are added up, each times its entry of the vector: `matvec` for
-/// columns, `transpose_matvec` for rows. Both take four lanes at a time, so that one
-/// pass over the vector they share serves four lanes.
-///
-/// Either product can be cut into blocks along either axis, and
-/// [`BlockAxis::new`] picks one from the shape and the product: along one
-/// axis the blocks own disjoint parts of the result (the lanes of the dot
-/// products, the entries of the sum across), along the other they all add
-/// to the whole of it.
+/// In terms of lanes there are only two products ([`Reduce`]): a dot
+/// product along every lane (`transpose_matvec` when the lanes are columns,
+/// `matvec` when they are rows) and the sum across the lanes (the other way
+/// round); the sums of squares are `transpose_matvec` with squared entries.
+/// Both take four lanes at a time, so that one pass over the vector they
+/// share serves four lanes. The product is cut into blocks along the axis
+/// that [`BlockAxis::new`] picks.
 ///
 /// (`'x` is the lifetime of the view of `X`, `'a` that of the other arrays:
 /// views are invariant in their lifetime, so the two cannot be merged.)
@@ -853,8 +747,9 @@ impl<'x, 'a, F: SimdFloat> Product<'x, 'a, F> {
             BlockAxis::Entries => Blocks::new(0..n_entries, ENTRY_BLOCK),
             BlockAxis::Lanes => {
                 // Several blocks per thread, each a whole number of groups
-                // of four lanes, so that the grouping does not depend on
-                // the number of threads.
+                // of four lanes, so that only the last block has lanes left
+                // for the one-lane kernels. That is for speed alone: a lane
+                // gets the same arithmetic in a group as on its own.
                 let per_thread = if threads > 1 { 4 * threads } else { 1 };
                 let step = n_lanes.div_ceil(per_thread).next_multiple_of(4);
                 Blocks::new(0..n_lanes, step.clamp(4, LANE_BLOCK))
@@ -916,12 +811,9 @@ impl<'x, 'a, F: SimdFloat> Product<'x, 'a, F> {
                     return;
                 }
                 // The lanes of a block are summed into a buffer of their
-                // own first, and the buffers are then added up. Adding lane
-                // after lane straight into `out` puts a million terms into
-                // one float32 accumulator per entry, with a measured
-                // relative error of 2e-4 (a million rows of positive data
-                // in C order, 2e-3 for four million) where the two levels
-                // give 5e-7.
+                // own first, and the buffers are then added up: adding a
+                // million lanes straight into `out` drifts by 1.5e-4 in
+                // float32, where the two levels stay below 1e-6.
                 let mut local = vec![F::default(); out.len()];
                 for b in blocks.iter() {
                     local.fill(F::default());
@@ -1079,7 +971,7 @@ mod tests {
             .collect()
     }
 
-    fn reference_rmatvec(
+    fn reference_transpose_matvec(
         x: ArrayView2<'_, f64>,
         v: &[f64],
         rows: Option<&[i32]>,
@@ -1138,10 +1030,12 @@ mod tests {
     #[test]
     fn sandwich_matches_reference() {
         let mut rng = Rng::new(11);
-        // (n, m): a tall shape that splits the rows of `X`, one that splits
-        // the rows of `out`, odd sizes that exercise the 2x2 and 1x1
-        // remainder tiles, and one with several sweeps and column blocks of
-        // `out`.
+        // (n, m): a tall shape that splits the rows of `X` between the
+        // threads, one that runs on one thread over two blocks of rows of
+        // `X`, odd sizes that exercise the 2x2 and 1x1 remainder tiles, and
+        // one that splits the rows of `out`, with several sweeps and column
+        // blocks of `out`. The subsets of these shapes run on one thread;
+        // `parallel_sandwiches_match_reference` covers them in parallel.
         for &(n, m) in &[(80000usize, 7usize), (600, 70), (131, 37), (45, 531)] {
             let data = Array2::from_shape_vec((n, m), rng.values(n * m, 5.0)).unwrap();
             let d = rng.values(n, 1.5);
@@ -1218,7 +1112,7 @@ mod tests {
                                 cols.is_some()
                             );
                             let exp_m = reference_matvec(x, &v_cols, rows, cols, center);
-                            let exp_r = reference_rmatvec(x, &v_rows, rows, cols, center);
+                            let exp_r = reference_transpose_matvec(x, &v_rows, rows, cols, center);
                             for threads in THREADS {
                                 let mut first = None;
                                 for _ in 0..2 {
@@ -1255,7 +1149,7 @@ mod tests {
                                         &added_r,
                                         &exp_r,
                                         1e-12,
-                                        &format!("rmatvec {what}"),
+                                        &format!("transpose_matvec {what}"),
                                     );
                                     match &first {
                                         None => first = Some((out_m, out_r)),
@@ -1464,8 +1358,13 @@ mod tests {
                     let wide_center = wide_center.as_deref();
                     let exp_m =
                         reference_matvec(wide.view(), &widen(&v_cols), rows, cols, wide_center);
-                    let exp_r =
-                        reference_rmatvec(wide.view(), &widen(&v_rows), rows, cols, wide_center);
+                    let exp_r = reference_transpose_matvec(
+                        wide.view(),
+                        &widen(&v_rows),
+                        rows,
+                        cols,
+                        wide_center,
+                    );
                     let f = data.t().as_standard_layout().t().to_owned();
                     for (name, x) in [("C", data.view()), ("F", f.view())] {
                         let op = Centered { x, center };
@@ -1501,7 +1400,7 @@ mod tests {
     /// A C-ordered `float32` `transpose_matvec` adds a million rows into
     /// each entry: summed in two levels (the lanes of a block, then the
     /// blocks) it stays within a few float32 roundings of the exact sum,
-    /// where one accumulator per entry drifts by about 2e-4.
+    /// where one accumulator per entry drifts by about 1.5e-4.
     #[test]
     fn float32_sum_across_many_lanes_is_accurate() {
         let (n, m) = (1_000_000, 3);
