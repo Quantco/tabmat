@@ -114,13 +114,19 @@ const OUT_COL_BLOCK: usize = 16 * OUT_ROW_BLOCK;
 const SWEEP_COLS: usize = 128;
 
 /// A sandwich of at most this many terms (rows of `X` times entries of the
-/// lower triangle of `out`) runs on one thread. Waking the threads of an
-/// idle pool takes on the order of 0.1 ms, which is what this much work
-/// takes on one thread: measured with calls 0.3 ms apart on 12 threads,
-/// `2000 x 10` took 131 us against 32 us on one thread, `10000 x 10` 139
-/// against 127, `20000 x 10` 155 against 165 and `2000 x 50` 204 against
-/// 357.
-const PARALLEL_MIN_TERMS: usize = 1_000_000;
+/// lower triangle of `out`) runs on one thread: waking the threads of an
+/// idle pool costs what this much work takes on one thread.
+///
+/// That cost depends on the machine. Measured with calls 0.3 ms apart
+/// (medians, one thread against all): on an Apple M-series with 12 threads
+/// it is about 0.1 ms, `20000 x 10` (1.1M terms) took 103 us against 130
+/// and `2000 x 50` (2.6M) 129 against 90. On a Xeon with 16 threads whose
+/// idle cores drop into C6 (190 us to wake) it is 0.3-0.9 ms, and one
+/// thread still won at 6M terms (`5000 x 50`, 357 us against 504); with C6
+/// disabled that machine broke even near 1M terms. The value is where the
+/// first machine breaks even, so the second gives up to 0.3 ms on products
+/// between this and about 10M terms.
+const PARALLEL_MIN_TERMS: usize = 2_000_000;
 
 // ---------------------------------------------------------------------------
 // Sandwich: the register tile
@@ -362,9 +368,11 @@ impl<F: SimdFloat> Sandwich<'_, '_, F> {
     /// 12 threads, the rows of `X` were 3.6x faster on `2000 x 100`, 1.6x
     /// on `4000 x 300` and 1.2x on `8000 x 600`. Two things speak against
     /// it. Every worker needs its own copy of `out`, so the copies together
-    /// should not be larger than the part of `X` that is read: with more
-    /// than that the two were level or the rows of `out` ahead (1.15x on
-    /// `4000 x 2000`). And there must be enough blocks of rows of `X` for
+    /// should not be more than twice the part of `X` that is read: with
+    /// more than that the two were level or the rows of `out` ahead (1.15x
+    /// on `4000 x 2000`); up to it the rows of `X` were level on that
+    /// machine and ahead on a Xeon with 16 threads (2.3x on `8000 x 600`,
+    /// 1.2x on `6000 x 1000`). And there must be enough blocks of rows of `X` for
     /// the threads, compared with what the rows of `out` offer: with two
     /// blocks the rows of `out` were 2x faster (`1000 x 400`).
     fn split(&self, threads: usize) -> Split {
@@ -372,7 +380,7 @@ impl<F: SimdFloat> Sandwich<'_, '_, F> {
         let x_blocks = self.x_row_blocks.len();
         let out_blocks = self.n_cols.div_ceil(OUT_ROW_BLOCK);
         let workers = x_blocks.min(threads);
-        let copies_fit = workers * self.n_cols <= n_rows;
+        let copies_fit = workers * self.n_cols <= 2 * n_rows;
         let enough_blocks = 2 * x_blocks >= out_blocks.min(threads);
         if threads == 1 || (copies_fit && enough_blocks) {
             Split::XRows
@@ -513,11 +521,15 @@ pub fn sandwich<F: SimdFloat>(
 // ---------------------------------------------------------------------------
 
 /// Products of more entries than this run in parallel; below, waking the
-/// threads costs more than the product. Measured with calls 0.3 ms apart on
-/// 12 threads: a product of 200 000 entries took 170-190 us in parallel
-/// against 50-120 us on one thread, one of 500 000 entries 150-180 us
-/// against 115-290 us, one of a million 180-230 us against 330-430 us.
-const PARALLEL_MIN_WORK: usize = 500_000;
+/// threads costs more than the product. Measured with calls 0.3 ms apart
+/// (medians, one thread against all) on an Apple M-series with 12 threads:
+/// a product of 500 000 entries took 60-150 us against 110-160 us in
+/// parallel, one of a million 120-160 us against 110-180 us, one of two
+/// million 270-470 us against 190-260 us. A Xeon with 16 threads whose idle
+/// cores drop into C6 breaks even at the same size: 170 us against 270-960
+/// us for 500 000 entries, 310 against 160-320 for a million, 630 against
+/// 350 for two million (with C6 disabled it wins from 500 000 on).
+const PARALLEL_MIN_WORK: usize = 1_000_000;
 
 /// Entries per block when a product walks its lanes in blocks of entries:
 /// short enough for the block of the vector that the lanes share to stay in
@@ -708,11 +720,70 @@ impl<F: SimdFloat> LaneBlock<'_, '_, '_, F> {
 /// threads.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum BlockAxis {
-    /// Blocks of lanes, each read whole: for lanes too short to be worth
-    /// cutting.
+    /// Blocks of lanes, each read whole.
     Lanes,
-    /// Blocks of entries, of every lane: for long lanes.
+    /// Blocks of entries, of every lane.
     Entries,
+}
+
+impl BlockAxis {
+    /// The axis along which `threads` threads split a product of `n_lanes`
+    /// lanes of `n_entries` entries that is reduced as `reduce` says.
+    ///
+    /// Along one axis the blocks own disjoint parts of the result: the
+    /// entries when the lanes are added up, the lanes when each is reduced
+    /// to a dot product. Along the other axis every worker accumulates into
+    /// a copy of the whole result. The owning axis is used unless the other
+    /// one has far more blocks to offer, and how far depends on what the
+    /// copies cost.
+    ///
+    /// Adding lanes up in blocks of lanes costs a copy of a result as long
+    /// as a lane per worker and three passes over it per block, so the
+    /// entries are split from two blocks of them on, unless there are more
+    /// than 32 times as many groups of four lanes. Measured in parallel
+    /// against the blocks of lanes: 2.5-6.8x faster on `45000 x 12` to
+    /// `50000 x 100` on a Xeon with 16 threads (where the blocks of lanes
+    /// were slower than one thread) and 1.4-2.7x on an Apple M-series with
+    /// 12; from `10000 x 500` (3 blocks of entries, 125 groups) on, the
+    /// lanes were up to 2x ahead on the Xeon.
+    ///
+    /// Reducing lanes in blocks of entries only costs a copy of a result
+    /// with an entry per lane, so there the lanes are split unless there
+    /// are more than twice as many blocks of entries as groups of lanes:
+    /// the entries were 1.5-2.8x faster on 10 to 16 lanes of 40 000 to
+    /// 200 000 entries, the lanes 1.2-3.5x on 48 to 400 lanes of 8000 to
+    /// 100 000. Very long lanes are where the machines disagree
+    /// (`1000000 x 40`: the entries 1.5x ahead on the Xeon, the lanes 1.2x
+    /// on the M-series).
+    ///
+    /// One thread walks blocks of entries wherever a lane has a block of
+    /// them, which keeps the block of the vector that the lanes share in
+    /// the first-level cache.
+    fn new(reduce: Reduce, n_lanes: usize, n_entries: usize, threads: usize) -> Self {
+        let entry_blocks = n_entries.div_ceil(ENTRY_BLOCK);
+        let lane_groups = n_lanes.div_ceil(4);
+        let entries = if threads == 1 {
+            n_entries >= ENTRY_BLOCK
+        } else {
+            match reduce {
+                Reduce::AcrossLanes => entry_blocks >= 2 && 32 * entry_blocks >= lane_groups,
+                Reduce::AlongLanes => entry_blocks > 2 * lane_groups,
+            }
+        };
+        if entries {
+            BlockAxis::Entries
+        } else {
+            BlockAxis::Lanes
+        }
+    }
+}
+
+/// What a product has a number for: every row of `X`, as `matvec`, or every
+/// column, as `transpose_matvec`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Per {
+    Row,
+    Column,
 }
 
 /// A matrix-vector product with `X - center`, set up along the lanes of
@@ -726,13 +797,11 @@ enum BlockAxis {
 /// columns, `transpose_matvec` for rows. Both take four lanes at a time, so that one
 /// pass over the vector they share serves four lanes.
 ///
-/// Either product can be cut into blocks along either axis
-/// ([`BlockAxis`]), and the shape decides: long lanes are cut into blocks of
-/// entries, so that the threads each get a long stretch of every lane;
-/// short ones are kept whole and split as lanes. Along one axis the blocks
-/// own disjoint parts of the result (the lanes of the dot products, the
-/// entries of the sum across), along the other they all add to the whole
-/// of it.
+/// Either product can be cut into blocks along either axis, and
+/// [`BlockAxis::new`] picks one from the shape and the product: along one
+/// axis the blocks own disjoint parts of the result (the lanes of the dot
+/// products, the entries of the sum across), along the other they all add
+/// to the whole of it.
 ///
 /// (`'x` is the lifetime of the view of `X`, `'a` that of the other arrays:
 /// views are invariant in their lifetime, so the two cannot be merged.)
@@ -750,6 +819,8 @@ struct Product<'x, 'a, F> {
     entries: Selection<'a>,
     n_lanes: usize,
     n_entries: usize,
+    /// How the lanes are reduced.
+    reduce: Reduce,
     /// The blocks, of the selected lanes or of the selected entries.
     axis: BlockAxis,
     blocks: Blocks,
@@ -758,8 +829,21 @@ struct Product<'x, 'a, F> {
 }
 
 impl<'x, 'a, F: SimdFloat> Product<'x, 'a, F> {
-    fn new(x: Centered<'x, F>, v: &'a [F], rows: Selection<'a>, cols: Selection<'a>) -> Self {
+    fn new(
+        x: Centered<'x, F>,
+        v: &'a [F],
+        rows: Selection<'a>,
+        cols: Selection<'a>,
+        per: Per,
+    ) -> Self {
         let lanes_are_columns = x.col_contiguous();
+        // A number per lane is a dot product along it; a number per entry
+        // is the sum across the lanes.
+        let reduce = if lanes_are_columns == (per == Per::Column) {
+            Reduce::AlongLanes
+        } else {
+            Reduce::AcrossLanes
+        };
         let (n_rows, n_cols) = (rows.len(x.nrows()), cols.len(x.ncols()));
         let (a, lanes, entries, n_lanes, n_entries) = if lanes_are_columns {
             (x.x, cols, rows, n_cols, n_rows)
@@ -771,16 +855,17 @@ impl<'x, 'a, F: SimdFloat> Product<'x, 'a, F> {
         } else {
             1
         };
-        let (axis, blocks) = if n_entries >= threads * ENTRY_BLOCK {
-            (BlockAxis::Entries, Blocks::new(0..n_entries, ENTRY_BLOCK))
-        } else {
-            // Several blocks per thread, each a whole number of groups of
-            // four lanes, so that the grouping does not depend on the
-            // number of threads.
-            let per_thread = if threads > 1 { 4 * threads } else { 1 };
-            let step = n_lanes.div_ceil(per_thread).next_multiple_of(4);
-            let step = step.clamp(4, LANE_BLOCK);
-            (BlockAxis::Lanes, Blocks::new(0..n_lanes, step))
+        let axis = BlockAxis::new(reduce, n_lanes, n_entries, threads);
+        let blocks = match axis {
+            BlockAxis::Entries => Blocks::new(0..n_entries, ENTRY_BLOCK),
+            BlockAxis::Lanes => {
+                // Several blocks per thread, each a whole number of groups
+                // of four lanes, so that the grouping does not depend on
+                // the number of threads.
+                let per_thread = if threads > 1 { 4 * threads } else { 1 };
+                let step = n_lanes.div_ceil(per_thread).next_multiple_of(4);
+                Blocks::new(0..n_lanes, step.clamp(4, LANE_BLOCK))
+            }
         };
         Self {
             a,
@@ -791,34 +876,18 @@ impl<'x, 'a, F: SimdFloat> Product<'x, 'a, F> {
             entries,
             n_lanes,
             n_entries,
+            reduce,
             axis,
             blocks,
             n_workers: blocks.len().clamp(1, threads),
         }
     }
 
-    /// What gives a number per row of `X`, as `matvec` does.
-    fn per_row(&self) -> Reduce {
-        if self.lanes_are_columns {
-            Reduce::AcrossLanes
-        } else {
-            Reduce::AlongLanes
-        }
-    }
-
-    /// What gives a number per column of `X`, as `transpose_matvec` does.
-    fn per_column(&self) -> Reduce {
-        if self.lanes_are_columns {
-            Reduce::AlongLanes
-        } else {
-            Reduce::AcrossLanes
-        }
-    }
-
-    /// The product: the lanes reduced as `reduce` says, with the centered
-    /// entries squared first if `square`. The product is added to `out`,
-    /// which has an entry per selected lane or per selected entry.
-    fn run(&self, reduce: Reduce, square: bool, out: &mut [F]) {
+    /// The product, with the centered entries squared first if `square`.
+    /// It is added to `out`, which has an entry per selected lane or per
+    /// selected entry.
+    fn run(&self, square: bool, out: &mut [F]) {
+        let reduce = self.reduce;
         let arch = Arch::new();
         let block = |block: Range<usize>, res: &mut [F]| {
             let (lanes, entries) = match self.axis {
@@ -890,8 +959,8 @@ pub fn matvec<F: SimdFloat>(
     assert_eq!(out.len(), x.nrows(), "out has an entry per row of X");
     rows.check(x.nrows(), "row")?;
     cols.check(x.ncols(), "column")?;
-    let product = Product::new(x, v, rows, cols);
-    add_at(rows, out, |out| product.run(product.per_row(), false, out));
+    let product = Product::new(x, v, rows, cols, Per::Row);
+    add_at(rows, out, |out| product.run(false, out));
     Ok(())
 }
 
@@ -910,10 +979,8 @@ pub fn transpose_matvec<F: SimdFloat>(
     assert_eq!(out.len(), x.ncols(), "out has an entry per column of X");
     rows.check(x.nrows(), "row")?;
     cols.check(x.ncols(), "column")?;
-    let product = Product::new(x, v, rows, cols);
-    add_at(cols, out, |out| {
-        product.run(product.per_column(), false, out)
-    });
+    let product = Product::new(x, v, rows, cols, Per::Column);
+    add_at(cols, out, |out| product.run(false, out));
     Ok(())
 }
 
@@ -943,8 +1010,8 @@ pub fn weighted_square_sums<F: SimdFloat>(x: Centered<'_, F>, weights: &[F], out
         x.nrows(),
         "weights has an entry per row of X"
     );
-    let product = Product::new(x, weights, Selection::All, Selection::All);
-    product.run(product.per_column(), true, out)
+    let product = Product::new(x, weights, Selection::All, Selection::All, Per::Column);
+    product.run(true, out)
 }
 
 #[cfg(test)]
@@ -1067,7 +1134,7 @@ mod tests {
         // the rows of `out`, odd sizes that exercise the 2x2 and 1x1
         // remainder tiles, and one with several sweeps and column blocks of
         // `out`.
-        for &(n, m) in &[(40000usize, 7usize), (600, 70), (131, 37), (45, 531)] {
+        for &(n, m) in &[(80000usize, 7usize), (600, 70), (131, 37), (45, 531)] {
             let data = Array2::from_shape_vec((n, m), rng.values(n * m, 5.0)).unwrap();
             let d = rng.values(n, 1.5);
             let center: Vec<f64> = (0..m).map(|j| data.column(j).mean().unwrap()).collect();
@@ -1114,7 +1181,7 @@ mod tests {
     #[test]
     fn matvec_kernels_match_reference() {
         let mut rng = Rng::new(12);
-        for &(n, m) in &[(5000usize, 30usize), (300, 9), (2500, 257), (100_000, 6)] {
+        for &(n, m) in &[(5000usize, 30usize), (300, 9), (2500, 450), (200_000, 6)] {
             let data = Array2::from_shape_vec((n, m), rng.values(n * m, 5.0)).unwrap();
             let v_rows = rng.values(n, 0.0);
             let v_cols = rng.values(m, 0.0);
@@ -1186,7 +1253,7 @@ mod tests {
     fn weighted_square_sums_matches_reference() {
         let mut rng = Rng::new(13);
         // (n, m): small, tall enough for blocks of entries, and wide
-        for &(n, m) in &[(700usize, 11usize), (120_000, 5), (1500, 450)] {
+        for &(n, m) in &[(700usize, 11usize), (250_000, 5), (2500, 450)] {
             let data = Array2::from_shape_vec((n, m), rng.values(n * m, 2.0)).unwrap();
             let w = rng.values(n, 1.0);
             let shift = rng.values(m, 2.0);
