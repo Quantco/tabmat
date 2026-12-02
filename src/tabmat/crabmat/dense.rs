@@ -11,22 +11,24 @@ use pyo3::prelude::*;
 
 use crate::boundary::{for_float, ro_slice, vector, Arg, PyFloat};
 use crate::kernels::dense as kernels;
-use crate::kernels::{Centered, SimdFloat};
+use crate::kernels::{Centered, Selection, SimdFloat};
 
 /// `(x[rows, cols] - center[cols]).T @ diag(d[rows]) @ (x[rows, cols] - center[cols])`
 /// as a new `(len(cols), len(cols))` array of the dtype of `x`.
 ///
-/// `rows=None` selects all rows, which lets the kernel read whole columns
-/// of `x`. `center` is an optional length-`x.shape[1]` vector (indexed by
-/// the original column index, like `x`); `None` means no centering.
+/// `rows=None` and `cols=None` select all rows and columns; all rows let
+/// the kernel read whole columns of `x`. An array that lists every row
+/// also counts as all rows, in whatever order, since the rows are summed
+/// over. `center` is an optional length-`x.shape[1]` vector (indexed by the
+/// original column index, like `x`); `None` means no centering.
 #[pyfunction]
-#[pyo3(signature = (x, d, rows, cols, center = None))]
+#[pyo3(signature = (x, d, rows = None, cols = None, center = None))]
 fn sandwich<'py>(
     py: Python<'py>,
     x: &Bound<'py, PyAny>,
     d: &Bound<'py, PyAny>,
     rows: Option<Arg<'py, i32>>,
-    cols: Arg<'py, i32>,
+    cols: Option<Arg<'py, i32>>,
     center: Option<&Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyAny>> {
     for_float!(x, "x", F => sandwich_of::<F>(py, x.extract()?, d, rows, cols, center))
@@ -37,7 +39,7 @@ fn sandwich_of<'py, F: PyFloat + SimdFloat>(
     x: PyReadonlyArray2<'py, F>,
     d: &Bound<'py, PyAny>,
     rows: Option<Arg<'py, i32>>,
-    cols: Arg<'py, i32>,
+    cols: Option<Arg<'py, i32>>,
     center: Option<&Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let (n, m) = (x.shape()[0], x.shape()[1]);
@@ -45,14 +47,17 @@ fn sandwich_of<'py, F: PyFloat + SimdFloat>(
     let center = center.map(|c| vector::<F>(c, m, "center")).transpose()?;
     let (d, center) = (ro_slice(&d), center.as_ref().map(|c| ro_slice(c)));
     let rows = rows.as_ref().map(|r| ro_slice(r));
-    let cols = ro_slice(&cols);
+    let cols = cols.as_ref().map(|c| ro_slice(c));
+    let rows = Selection::new(rows.as_deref(), n);
+    let cols = Selection::from(cols.as_deref());
     let x = Centered {
         x: x.as_array(),
         center: center.as_deref(),
     };
-    let mut out = vec![F::default(); cols.len() * cols.len()];
-    py.detach(|| kernels::sandwich(x, &d, rows.as_deref(), &cols, &mut out))?;
-    let out = Array2::from_shape_vec((cols.len(), cols.len()), out).expect("out is square");
+    let out_m = cols.len(m);
+    let mut out = vec![F::default(); out_m * out_m];
+    py.detach(|| kernels::sandwich(x, &d, rows, cols, &mut out))?;
+    let out = Array2::from_shape_vec((out_m, out_m), out).expect("out is square");
     Ok(out.into_pyarray(py).into_any())
 }
 
@@ -60,7 +65,10 @@ fn sandwich_of<'py, F: PyFloat + SimdFloat>(
 /// entries.
 ///
 /// `rows=None` and `cols=None` select all rows and columns, which lets the
-/// kernel vectorise along them; `center=None` means no centering.
+/// kernel vectorise along them. An array that lists every entry of the
+/// axis that is summed over (the columns here, the rows for
+/// `transpose_matvec`) counts as all of them too. `center=None` means no
+/// centering.
 #[pyfunction]
 #[pyo3(signature = (x, v, rows = None, cols = None, center = None))]
 fn matvec<'py>(
@@ -104,16 +112,20 @@ fn product<'py, F: PyFloat + SimdFloat, const TRANSPOSE: bool>(
     let (v, center) = (ro_slice(&v), center.as_ref().map(|c| ro_slice(c)));
     let rows = rows.as_ref().map(|r| ro_slice(r));
     let cols = cols.as_ref().map(|c| ro_slice(c));
+    // The axis that is summed over is unrestricted if every entry is
+    // listed; along the other one the order of the list is the order of the
+    // result.
     let (rows, cols) = (rows.as_deref(), cols.as_deref());
+    let (rows, cols) = if TRANSPOSE {
+        (Selection::new(rows, n), Selection::from(cols))
+    } else {
+        (Selection::from(rows), Selection::new(cols, m))
+    };
     let x = Centered {
         x: x.as_array(),
         center: center.as_deref(),
     };
-    let out_len = if TRANSPOSE {
-        cols.map_or(m, |c| c.len())
-    } else {
-        rows.map_or(n, |r| r.len())
-    };
+    let out_len = if TRANSPOSE { cols.len(m) } else { rows.len(n) };
     let mut out = vec![F::default(); out_len];
     py.detach(|| {
         if TRANSPOSE {
