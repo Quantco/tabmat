@@ -567,23 +567,33 @@ impl<F: SimdFloat> LaneCenters<F> for Uncentered {
     fn of(self, _: usize) {}
 }
 
+/// What a product does with its lanes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reduce {
+    /// A dot product of every lane with the vector: one number per lane.
+    AlongLanes,
+    /// The sum of the lanes, each times its entry of the vector: one number
+    /// per entry.
+    AcrossLanes,
+}
+
 /// One block of a matrix-vector product, in terms of the lanes of `X`: its
-/// lanes `lanes`, of which it reads the entries `entries`, are either
-/// reduced to a dot product with `v` each (`dot`), which is added to that
-/// lane's entry of `res`, or added to `res`, each times its entry of `v`.
-/// With `SQUARE` the centered entries are squared.
+/// lanes `lanes`, of which it reads the entries `entries`, are reduced as
+/// `reduce` says, with the centered entries squared first if `square`, and
+/// the result is added to `res`.
 ///
 /// This is the operation `pulp` dispatches to the instruction set detected
 /// at run time.
-struct LaneBlock<'p, 'x, 'a, F, const SQUARE: bool> {
+struct LaneBlock<'p, 'x, 'a, F> {
     product: &'p Product<'x, 'a, F>,
     lanes: IndexBlock<'a>,
     entries: IndexBlock<'a>,
-    dot: bool,
+    reduce: Reduce,
+    square: bool,
     res: &'p mut [F],
 }
 
-impl<F: SimdFloat, const SQUARE: bool> WithSimd for LaneBlock<'_, '_, '_, F, SQUARE> {
+impl<F: SimdFloat> WithSimd for LaneBlock<'_, '_, '_, F> {
     type Output = ();
 
     #[inline(always)]
@@ -597,24 +607,36 @@ impl<F: SimdFloat, const SQUARE: bool> WithSimd for LaneBlock<'_, '_, '_, F, SQU
     }
 }
 
-impl<F: SimdFloat, const SQUARE: bool> LaneBlock<'_, '_, '_, F, SQUARE> {
-    /// The lanes of the block, four at a time and then one by one. The
-    /// kernels are compiled once per kind of center and per product.
+impl<F: SimdFloat> LaneBlock<'_, '_, '_, F> {
+    /// The lanes of the block. This is where what the block computes
+    /// becomes the compile-time parameters of the kernels, so that each
+    /// kernel is compiled once per kind of center and per product.
     #[inline(always)]
     fn sweep<S: Simd, C: LaneCenters<F>>(&mut self, simd: S, centers: C) {
-        let all = 0..self.lanes.len();
-        if self.dot {
-            let rest = self.sweep_by::<S, C, 4, true>(simd, centers, all);
-            self.sweep_by::<S, C, 1, true>(simd, centers, rest);
-        } else {
-            let rest = self.sweep_by::<S, C, 4, false>(simd, centers, all);
-            self.sweep_by::<S, C, 1, false>(simd, centers, rest);
+        match (self.reduce, self.square) {
+            (Reduce::AlongLanes, false) => self.sweep_all::<S, C, true, false>(simd, centers),
+            (Reduce::AlongLanes, true) => self.sweep_all::<S, C, true, true>(simd, centers),
+            (Reduce::AcrossLanes, false) => self.sweep_all::<S, C, false, false>(simd, centers),
+            (Reduce::AcrossLanes, true) => self.sweep_all::<S, C, false, true>(simd, centers),
         }
     }
 
-    /// The lanes at `positions` of the block, `N` at a time: their dot
-    /// products if `DOT`, their sum across otherwise. Returns the positions
-    /// that are left over.
+    /// The lanes of the block, four at a time and then one by one: their
+    /// dot products if `DOT`, their sum across otherwise, with the centered
+    /// entries squared if `SQUARE`.
+    #[inline(always)]
+    fn sweep_all<S: Simd, C: LaneCenters<F>, const DOT: bool, const SQUARE: bool>(
+        &mut self,
+        simd: S,
+        centers: C,
+    ) {
+        let all = 0..self.lanes.len();
+        let rest = self.sweep_by::<S, C, 4, DOT, SQUARE>(simd, centers, all);
+        self.sweep_by::<S, C, 1, DOT, SQUARE>(simd, centers, rest);
+    }
+
+    /// The lanes at `positions` of the block, `N` at a time; returns the
+    /// positions that are left over.
     ///
     /// Lanes whose entries are a contiguous range in `X` are read as slices
     /// by the SIMD kernels; otherwise (a selection of entries, or a view
@@ -622,7 +644,7 @@ impl<F: SimdFloat, const SQUARE: bool> LaneBlock<'_, '_, '_, F, SQUARE> {
     /// arithmetic per lane. `v` is indexed like `X`: by entry for the dot
     /// products, by lane for the sums across.
     #[inline(always)]
-    fn sweep_by<S: Simd, C: LaneCenters<F>, const N: usize, const DOT: bool>(
+    fn sweep_by<S: Simd, C: LaneCenters<F>, const N: usize, const DOT: bool, const SQUARE: bool>(
         &mut self,
         simd: S,
         centers: C,
@@ -768,27 +790,46 @@ impl<'x, 'a, F: SimdFloat> Product<'x, 'a, F> {
         }
     }
 
-    /// The product: the dot products along the lanes if `dot`, the sum
-    /// across them otherwise, with the centered entries squared first if
-    /// `SQUARE`. The product is added to `out`, which has an entry per
-    /// selected lane for the dot products, per selected entry otherwise.
-    fn run<const SQUARE: bool>(&self, dot: bool, out: &mut [F]) {
+    /// What gives a number per row of `X`, as `matvec` does.
+    fn per_row(&self) -> Reduce {
+        if self.lanes_are_columns {
+            Reduce::AcrossLanes
+        } else {
+            Reduce::AlongLanes
+        }
+    }
+
+    /// What gives a number per column of `X`, as `transpose_matvec` does.
+    fn per_column(&self) -> Reduce {
+        if self.lanes_are_columns {
+            Reduce::AlongLanes
+        } else {
+            Reduce::AcrossLanes
+        }
+    }
+
+    /// The product: the lanes reduced as `reduce` says, with the centered
+    /// entries squared first if `square`. The product is added to `out`,
+    /// which has an entry per selected lane or per selected entry.
+    fn run(&self, reduce: Reduce, square: bool, out: &mut [F]) {
         let arch = Arch::new();
         let block = |block: Range<usize>, res: &mut [F]| {
             let (lanes, entries) = match self.axis {
                 BlockAxis::Lanes => (block, 0..self.n_entries),
                 BlockAxis::Entries => (0..self.n_lanes, block),
             };
-            arch.dispatch(LaneBlock::<F, SQUARE> {
+            arch.dispatch(LaneBlock {
                 product: self,
                 lanes: IndexBlock::new(self.lanes, lanes),
                 entries: IndexBlock::new(self.entries, entries),
-                dot,
+                reduce,
+                square,
                 res,
             })
         };
         let n_workers = self.n_workers;
-        if dot == (self.axis == BlockAxis::Lanes) {
+        let along_lanes = reduce == Reduce::AlongLanes;
+        if along_lanes == (self.axis == BlockAxis::Lanes) {
             // Every block owns its slice of `out`: the blocks are simply
             // split between the threads.
             let blocks = self.blocks.par_iter();
@@ -802,7 +843,7 @@ impl<'x, 'a, F: SimdFloat> Product<'x, 'a, F> {
             // own copy of `out`.
             partial_sums(n_workers, out, |w, out| {
                 let blocks = self.blocks.part(w, n_workers);
-                if dot {
+                if along_lanes {
                     // A block adds one finished dot product per lane.
                     blocks.iter().for_each(|b| block(b, out));
                     return;
@@ -843,9 +884,7 @@ pub fn matvec<F: SimdFloat>(
     rows.check(x.nrows(), "row")?;
     cols.check(x.ncols(), "column")?;
     let product = Product::new(x, v, rows, cols);
-    add_at(rows, out, |out| {
-        product.run::<false>(!product.lanes_are_columns, out)
-    });
+    add_at(rows, out, |out| product.run(product.per_row(), false, out));
     Ok(())
 }
 
@@ -866,7 +905,7 @@ pub fn transpose_matvec<F: SimdFloat>(
     cols.check(x.ncols(), "column")?;
     let product = Product::new(x, v, rows, cols);
     add_at(cols, out, |out| {
-        product.run::<false>(product.lanes_are_columns, out)
+        product.run(product.per_column(), false, out)
     });
     Ok(())
 }
@@ -902,7 +941,7 @@ pub fn transpose_square_dot_weights<F: SimdFloat>(
         "weights has an entry per row of X"
     );
     let product = Product::new(x, weights, Selection::All, Selection::All);
-    product.run::<true>(product.lanes_are_columns, out)
+    product.run(product.per_column(), true, out)
 }
 
 #[cfg(test)]
