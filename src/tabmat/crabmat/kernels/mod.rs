@@ -821,7 +821,7 @@ impl Blocks {
         (0..self.len()).into_par_iter().map(move |b| self.get(b))
     }
 
-    /// Share `w` of `n_parts` (OpenMP's static schedule): the blocks
+    /// Share `w` of `n_parts` of a static split: the blocks
     /// `[w * n / n_parts, (w + 1) * n / n_parts)` of the `n` blocks, i.e.
     /// the floor or the ceiling of the average, every share busy when
     /// `n_parts <= n`. The shares are adjacent and together cover the plan

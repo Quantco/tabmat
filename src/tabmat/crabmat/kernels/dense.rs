@@ -15,51 +15,47 @@
 //!
 //! # The sandwich product
 //!
-//! [`sandwich`] is a BLIS/GotoBLAS-style blocked kernel for
+//! [`sandwich`] is a blocked kernel in the style of BLIS for
 //! `out = X[rows, cols].T @ diag(d[rows]) @ X[rows, cols]`, computing only the
-//! lower triangle of `out` and mirroring it at the end. With the block
-//! sizes [`THRESH1D`] `= 32`, [`KSTEP`] `= 512` and [`INNERBLOCK`] `= 128`:
+//! lower triangle of `out` and mirroring it at the end:
 //!
-//! - for each block `Rk` of `KSTEP` selected rows of `X`, the selected,
+//! - for each block of [`X_ROW_BLOCK`] selected rows of `X`, the selected,
 //!   centered columns over those rows are made contiguous: the `L` panel, one
 //!   slice per column of `out`. A column is packed
 //!   ([`Centered::pack_column`]), or simply borrowed from `X` when `X`
 //!   already holds it like that (contiguous columns, all rows, no center);
-//! - for each block `Cj` of `KSTEP` columns of `out`, the `L` columns of
-//!   `Cj` times `d` are packed into the `R` panel, a contiguous multiply;
-//! - for each block `Ci` of `THRESH1D` rows of `out` at or below the diagonal
-//!   (`Ci >= Cj`), [`DenseBase`] adds the dot products of the `L` columns of
-//!   `Ci` with the `R` columns to `out[Ci, Cj]`, `INNERBLOCK` columns at a
-//!   time;
-//! - each cache block is tiled with register tiles of `IB x JB` accumulators
-//!   (4x4 where it fits, 2 and 1 for the remainders), see [`dot_tile`]. The
-//!   sweep over tile columns is clipped at the diagonal so that only the
-//!   lower triangle is accumulated.
+//! - for each block of [`OUT_COL_BLOCK`] columns of `out`, the `L` columns
+//!   of the block times `d` are packed into the `R` panel, a contiguous
+//!   multiply;
+//! - for each block of [`OUT_ROW_BLOCK`] rows of `out` at or below the
+//!   diagonal, [`TriangleBlock`] adds the dot products of the block's `L`
+//!   columns with the `R` columns to its part of `out`, [`SWEEP_COLS`]
+//!   columns at a time;
+//! - each such stretch is tiled with register tiles of `IB x JB`
+//!   accumulators (4x4 where it fits, 2 and 1 for the remainders), see
+//!   [`dot_tile`]. The sweep over tile columns is clipped at the diagonal
+//!   so that only the lower triangle is accumulated.
 //!
 //! That the two panels are the same columns, once with and once without
 //! `d`, is what keeps the packing cheap: every entry of `X` is gathered at
-//! most once per call (the C++ version that this replaces gathered each
-//! panel from `X` separately, the `L` one again for every `Cj`). The
-//! arithmetic and its order are the ones of the C++.
+//! most once per call.
 //!
 //! The walk ([`Sandwich::walk`]) is the same whichever level the threads
-//! split ([`Split`]), which depends on the shape: when `X` is tall and narrow
-//! (`in_n / KSTEP > out_m / THRESH1D`, "k-parallel") the threads split the
-//! `Rk` blocks statically, each walking its share with its own panels into
-//! its own partial `out`, and the partials are summed at the end in worker
-//! order ([`partial_sums`]); otherwise ("column parallel") there is one walk
-//! whose panels are packed in parallel and whose row blocks `Ci` are split
-//! between the threads. The C++ accumulated the k-parallel partial sums into
-//! one `out` with atomic adds; per-thread partials make the result
-//! independent of thread timing at the cost of one `out`-sized buffer per
-//! thread.
+//! split ([`Split`]), which depends on the shape. When `X` is tall and
+//! narrow, the threads split the blocks of rows of `X` statically, each
+//! walking its share with its own panels into its own partial `out`, and
+//! the partials are summed at the end in worker order ([`partial_sums`]):
+//! the result then depends on the number of threads but not on their
+//! timing, at the cost of one `out`-sized buffer per thread. Otherwise
+//! there is one walk whose panels are packed in parallel and whose blocks
+//! of rows of `out` are split between the threads.
 //!
 //! The register tile is written against the `pulp` crate: portable SIMD
 //! with runtime dispatch (NEON on aarch64, SSE/AVX2 chosen at run time on
-//! x86-64, scalar otherwise) on stable Rust, so one tile serves every target
-//! like the xsimd tile did. Scratch panels are plain `Vec`s: the vector
-//! loads need no alignment, and a paired measurement showed 64-byte aligned
-//! buffers to make no difference.
+//! x86-64, scalar otherwise) on stable Rust, so one tile serves every
+//! target. Scratch panels are plain `Vec`s: the vector loads need no
+//! alignment, and a paired measurement showed 64-byte aligned buffers to
+//! make no difference.
 //!
 //! # The matrix-vector products
 //!
@@ -95,23 +91,29 @@ use super::{
 };
 
 // ---------------------------------------------------------------------------
-// Sandwich: the register tile
+// Sandwich: block sizes
 // ---------------------------------------------------------------------------
 
-/// Rows of `out` per block `Ci`: the columns of `L` that one task multiplies
-/// with an `R` panel (32 columns of 512 rows are 128 KiB of float64).
-const THRESH1D: usize = 32;
+/// Selected rows of `X` per block: the length of a panel column.
+const X_ROW_BLOCK: usize = 512;
 
-/// Selected rows of `X` per block `Rk`, the length of a panel column, and
-/// columns of `out` per block `Cj`, the width of the part of the `R` panel
-/// that the `Ci` tasks of one step share (512 x 512 float64 are 2 MiB). A
-/// multiple of [`THRESH1D`], so that the `Ci` blocks of every `Cj` are the
-/// same blocks of rows of `out`.
-const KSTEP: usize = 16 * THRESH1D;
+/// Rows of `out` per block: the `L` columns that one task multiplies with
+/// the `R` columns of a column block (32 columns of 512 rows are 128 KiB of
+/// float64).
+const OUT_ROW_BLOCK: usize = 32;
 
-/// Columns of `out` that a `Ci` block sweeps before it returns to its first
+/// Columns of `out` per block: the `R` columns that the tasks of one step
+/// share (512 columns of 512 rows are 2 MiB of float64). A multiple of
+/// [`OUT_ROW_BLOCK`], so that every column block starts at a row block.
+const OUT_COL_BLOCK: usize = 16 * OUT_ROW_BLOCK;
+
+/// Columns of `out` that a row block sweeps before it returns to its first
 /// row: the `R` columns of a sweep are reused for every row of tiles.
-const INNERBLOCK: usize = 128;
+const SWEEP_COLS: usize = 128;
+
+// ---------------------------------------------------------------------------
+// Sandwich: the register tile
+// ---------------------------------------------------------------------------
 
 /// The micro-kernel: the `IB x JB` dot products `l[ir] . r[jr]` of columns
 /// that all have the same length.
@@ -161,91 +163,81 @@ fn tiles(range: Range<usize>, width: usize) -> (StepBy<Range<usize>>, Range<usiz
     ((range.start..end).step_by(width), end..range.end.max(end))
 }
 
-/// `out[i..i + IB, cols] += l . r[cols]` in tiles `JB` columns wide; returns
-/// the columns that are left over.
-#[inline(always)]
-fn tile_cols<S: Simd, F: SimdFloat, const IB: usize, const JB: usize>(
-    simd: S,
-    l: [&[F]; IB],
-    r: &[&[F]],
-    out: &mut ArrayViewMut2<'_, F>,
-    i: usize,
-    cols: Range<usize>,
-) -> Range<usize> {
-    let (tiled, rest) = tiles(cols, JB);
-    for j in tiled {
-        let r: [&[F]; JB] = std::array::from_fn(|jr| r[j + jr]);
-        let sums = dot_tile(simd, l, r);
-        for (ir, sums) in sums.iter().enumerate() {
-            for (jr, &sum) in sums.iter().enumerate() {
-                out[[i + ir, j + jr]] += sum;
-            }
-        }
-    }
-    rest
-}
-
-/// `out[rows, cols] += l[rows] . r[cols]` in tiles `IB` rows high, each row
-/// of tiles in the widest tiles that fit; returns the rows that are left
-/// over. Only the lower triangle is computed: column `diag` of `out` is on
-/// the diagonal for its row 0, so the sweep over the columns of the rows
-/// `i..i + IB` stops at `diag + i + IB`.
-#[inline(always)]
-#[allow(clippy::too_many_arguments)]
-fn tile_rows<S: Simd, F: SimdFloat, const IB: usize>(
-    simd: S,
-    l: &[&[F]],
-    r: &[&[F]],
-    out: &mut ArrayViewMut2<'_, F>,
-    diag: usize,
-    rows: Range<usize>,
-    cols: Range<usize>,
-) -> Range<usize> {
-    let (tiled, rest) = tiles(rows, IB);
-    for i in tiled {
-        let l: [&[F]; IB] = std::array::from_fn(|ir| l[i + ir]);
-        let cols = cols.start..cols.end.min(diag + i + IB);
-        let cols = tile_cols::<S, F, IB, 4>(simd, l, r, out, i, cols);
-        let cols = tile_cols::<S, F, IB, 2>(simd, l, r, out, i, cols);
-        tile_cols::<S, F, IB, 1>(simd, l, r, out, i, cols);
-    }
-    rest
-}
-
 /// One block of the sandwich: `out[i, j] += l[i] . r[j]` for the entries of
 /// `out` at or below the diagonal, which passes through column `diag` of its
 /// row 0. `out` has a row per column of `l` and a column per column of `r`.
-/// The block is walked [`INNERBLOCK`] columns at a time, each stretch
+/// The block is walked [`SWEEP_COLS`] columns at a time, each stretch
 /// covered with the largest register tiles that fit (4, 2 or 1 on a side).
 ///
 /// This is the operation that `pulp` dispatches to the instruction set
 /// detected at run time. Everything below the dispatch is
 /// `#[inline(always)]`, so the tiles are compiled once per instruction set
 /// with that set's vector width and FMA.
-struct DenseBase<'a, F> {
+struct TriangleBlock<'a, F> {
     l: &'a [&'a [F]],
     r: &'a [&'a [F]],
     out: ArrayViewMut2<'a, F>,
     diag: usize,
 }
 
-impl<F: SimdFloat> WithSimd for DenseBase<'_, F> {
+impl<F: SimdFloat> WithSimd for TriangleBlock<'_, F> {
     type Output = ();
 
     #[inline(always)]
-    fn with_simd<S: Simd>(self, simd: S) {
-        let Self {
-            l,
-            r,
-            mut out,
-            diag,
-        } = self;
-        for cols in Blocks::new(0..r.len(), INNERBLOCK).iter() {
-            let (out, rows) = (&mut out, 0..l.len());
-            let rows = tile_rows::<S, F, 4>(simd, l, r, out, diag, rows, cols.clone());
-            let rows = tile_rows::<S, F, 2>(simd, l, r, out, diag, rows, cols.clone());
-            tile_rows::<S, F, 1>(simd, l, r, out, diag, rows, cols);
+    fn with_simd<S: Simd>(mut self, simd: S) {
+        for cols in Blocks::new(0..self.r.len(), SWEEP_COLS).iter() {
+            let rows = 0..self.l.len();
+            let rows = self.tile_rows::<S, 4>(simd, rows, cols.clone());
+            let rows = self.tile_rows::<S, 2>(simd, rows, cols.clone());
+            self.tile_rows::<S, 1>(simd, rows, cols);
         }
+    }
+}
+
+impl<F: SimdFloat> TriangleBlock<'_, F> {
+    /// The rows `rows` of the columns `cols` of the block in tiles `IB` rows
+    /// high, each row of tiles in the widest tiles that fit; returns the
+    /// rows that are left over. Only the lower triangle is computed: the
+    /// sweep over the columns of the rows `i..i + IB` stops at the end of
+    /// the tile that holds their diagonal entries.
+    #[inline(always)]
+    fn tile_rows<S: Simd, const IB: usize>(
+        &mut self,
+        simd: S,
+        rows: Range<usize>,
+        cols: Range<usize>,
+    ) -> Range<usize> {
+        let (tiled, rest) = tiles(rows, IB);
+        for i in tiled {
+            let cols = cols.start..cols.end.min(self.diag + i + IB);
+            let cols = self.tile_cols::<S, IB, 4>(simd, i, cols);
+            let cols = self.tile_cols::<S, IB, 2>(simd, i, cols);
+            self.tile_cols::<S, IB, 1>(simd, i, cols);
+        }
+        rest
+    }
+
+    /// The rows `i..i + IB` of the columns `cols` of the block in tiles `JB`
+    /// columns wide; returns the columns that are left over.
+    #[inline(always)]
+    fn tile_cols<S: Simd, const IB: usize, const JB: usize>(
+        &mut self,
+        simd: S,
+        i: usize,
+        cols: Range<usize>,
+    ) -> Range<usize> {
+        let l: [&[F]; IB] = std::array::from_fn(|ir| self.l[i + ir]);
+        let (tiled, rest) = tiles(cols, JB);
+        for j in tiled {
+            let r: [&[F]; JB] = std::array::from_fn(|jr| self.r[j + jr]);
+            let sums = dot_tile(simd, l, r);
+            for (ir, sums) in sums.iter().enumerate() {
+                for (jr, &sum) in sums.iter().enumerate() {
+                    self.out[[i + ir, j + jr]] += sum;
+                }
+            }
+        }
+        rest
     }
 }
 
@@ -253,10 +245,10 @@ impl<F: SimdFloat> WithSimd for DenseBase<'_, F> {
 // Sandwich: the panels and the block walk
 // ---------------------------------------------------------------------------
 
-/// The operands of the sandwich product and its block plan: the blocks
-/// `Rk` of the selected rows of `X` and the column blocks `Cj` of `out`,
-/// both [`KSTEP`] long, and, for each `Cj`, the row blocks `Ci` of `out` of
-/// [`THRESH1D`] rows from the diagonal down ([`Self::out_rows`]).
+/// The operands of the sandwich product and its block plan: the blocks of
+/// the selected rows of `X`, the column blocks of `out` and, for each
+/// column block, the row blocks of `out` from the diagonal down
+/// ([`Self::out_row_blocks`]).
 ///
 /// (`'x` is the lifetime of the view of `X`, `'a` that of the other arrays:
 /// views are invariant in their lifetime, so the two cannot be merged.)
@@ -267,21 +259,21 @@ struct Sandwich<'x, 'a, F> {
     rows: Selection<'a>,
     cols: Selection<'a>,
     n_cols: usize,
-    x_rows: Blocks,
-    out_cols: Blocks,
+    x_row_blocks: Blocks,
+    out_col_blocks: Blocks,
 }
 
 /// Which level of the sandwich walk the threads split.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Split {
-    /// "k-parallel", for a tall and narrow `X`: every worker takes a
-    /// static share of the `Rk` blocks ([`Blocks::part`]) and walks the
-    /// rest of the plan alone, with its own panels and into its own copy
-    /// of `out`; the copies are summed in worker order ([`partial_sums`]).
+    /// The blocks of rows of `X`, for a tall and narrow `X`: every worker
+    /// takes a static share of them ([`Blocks::part`]) and walks the rest
+    /// of the plan alone, with its own panels and into its own copy of
+    /// `out`; the copies are summed in worker order ([`partial_sums`]).
     XRows,
-    /// "column parallel": one walk, in which the columns of the panels are
-    /// packed in parallel and the `Ci` blocks of each `(Rk, Cj)` step,
-    /// which own disjoint rows of `out`, are split between the threads.
+    /// The blocks of rows of `out`: one walk, in which the columns of the
+    /// panels are packed in parallel and the row blocks of each step, which
+    /// own disjoint rows of `out`, are split between the threads.
     OutRows,
 }
 
@@ -301,11 +293,11 @@ fn pack_runs<F: Float>(
 }
 
 impl<F: SimdFloat> Sandwich<'_, '_, F> {
-    /// The row blocks `Ci` of `out` at or below the diagonal block of `cj`;
-    /// `KSTEP` is a multiple of `THRESH1D`, so they are the global
-    /// `THRESH1D`-blocks of the rows of `out` from `cj.start` on.
-    fn out_rows(&self, cj: &Range<usize>) -> Blocks {
-        Blocks::new(cj.start..self.n_cols, THRESH1D)
+    /// The row blocks of `out` at or below the diagonal block of the column
+    /// block `out_cols`. A column block starts at a row block, so these are
+    /// the same blocks of rows of `out` for every column block.
+    fn out_row_blocks(&self, out_cols: &Range<usize>) -> Blocks {
+        Blocks::new(out_cols.start..self.n_cols, OUT_ROW_BLOCK)
     }
 
     /// Whether the columns of a row block can be read from `X` in place:
@@ -314,65 +306,70 @@ impl<F: SimdFloat> Sandwich<'_, '_, F> {
         matches!(self.rows, Selection::All) && self.x.center.is_none() && self.x.col_contiguous()
     }
 
-    /// The walk of the sandwich over the `Rk` blocks `x_rows` (all of them,
-    /// or one worker's share), accumulating into the lower triangle of
-    /// `out`.
+    /// The walk of the sandwich over the blocks `x_row_blocks` of rows of
+    /// `X` (all of them, or one worker's share), accumulating into the
+    /// lower triangle of `out`.
     ///
-    /// For each `Rk`, the selected columns of `X - center` over its rows are
-    /// made contiguous (`l`: packed, or borrowed from `X` where it holds
-    /// them like that already). Then, for each `Cj`, the columns of `Cj`
-    /// times `d` are packed (`r`), and every `Ci` from `Cj` down adds the
-    /// products of its columns of `l` with `r` to `out[Ci, Cj]`
-    /// ([`DenseBase`]). An entry of `out` gets its `Rk` contributions in
-    /// order, whatever the split.
-    fn walk(&self, arch: Arch, x_rows: Blocks, split: Split, mut out: ArrayViewMut2<'_, F>) {
+    /// For each block of rows of `X`, the selected columns of `X - center`
+    /// over those rows are made contiguous (`l`: packed, or borrowed from
+    /// `X` where it holds them like that already). Then, for each column
+    /// block of `out`, its columns of `l` times `d` are packed (`r`), and
+    /// every row block of `out` from the diagonal down adds the products of
+    /// its columns of `l` with `r` to its part of `out`
+    /// ([`TriangleBlock`]). An entry of `out` gets the contributions of the
+    /// blocks of rows of `X` in order, whatever the split.
+    fn walk(&self, arch: Arch, x_row_blocks: Blocks, split: Split, mut out: ArrayViewMut2<'_, F>) {
         let Self { x, d, n_cols, .. } = *self;
         let cols = IndexBlock::new(self.cols, 0..n_cols);
         let parallel = split == Split::OutRows;
         let in_place = self.reads_x_in_place();
-        let klen = x_rows.step().min(x_rows.len_indices());
-        let mut l_buf = vec![F::default(); if in_place { 0 } else { n_cols * klen }];
-        let mut r_buf = vec![F::default(); self.out_cols.step().min(n_cols) * klen];
+        let max_len = x_row_blocks.step().min(x_row_blocks.len_indices());
+        let mut l_buf = vec![F::default(); if in_place { 0 } else { n_cols * max_len }];
+        let mut r_buf = vec![F::default(); self.out_col_blocks.step().min(n_cols) * max_len];
         let mut d_buf = Vec::new();
-        for rk in x_rows.iter() {
-            let klen = rk.len();
-            let rows = IndexBlock::new(self.rows, rk.clone());
+        for x_rows in x_row_blocks.iter() {
+            let len = x_rows.len();
+            let rows = IndexBlock::new(self.rows, x_rows.clone());
             let l: Vec<&[F]> = if in_place {
-                let column = |j: usize| &x.column_slice(cols.get(j))[rk.clone()];
+                let column = |j: usize| &x.column_slice(cols.get(j))[x_rows.clone()];
                 (0..n_cols).map(column).collect()
             } else {
-                pack_runs(&mut l_buf, klen, n_cols, parallel, |j, run| {
+                pack_runs(&mut l_buf, len, n_cols, parallel, |j, run| {
                     x.pack_column(cols.get(j), &rows, run)
                 })
             };
             let d = rows.values(d, &mut d_buf);
-            for cj in self.out_cols.iter() {
-                let r = pack_runs(&mut r_buf, klen, cj.len(), parallel, |j, run| {
-                    for ((r, &l), &d) in run.iter_mut().zip(l[cj.start + j]).zip(d) {
+            for out_cols in self.out_col_blocks.iter() {
+                let r = pack_runs(&mut r_buf, len, out_cols.len(), parallel, |j, run| {
+                    for ((r, &l), &d) in run.iter_mut().zip(l[out_cols.start + j]).zip(d) {
                         *r = d * l;
                     }
                 });
-                // The `Ci` blocks own consecutive `THRESH1D`-row slices of
-                // the columns `Cj` of `out`, from row `cj.start` on.
-                let mut out = out.slice_mut(s![cj.start.., cj.clone()]);
-                let out_blocks = out.axis_chunks_iter_mut(Axis(0), THRESH1D);
-                let ci_blocks = self.out_rows(&cj).par_iter();
-                for_each(ci_blocks.zip(out_blocks), parallel, |(ci, out)| {
-                    arch.dispatch(DenseBase {
-                        l: &l[ci.clone()],
-                        r: &r,
-                        out,
-                        diag: ci.start - cj.start,
-                    })
-                });
+                // The row blocks own consecutive slices of the columns
+                // `out_cols` of `out`, from row `out_cols.start` on.
+                let mut out = out.slice_mut(s![out_cols.start.., out_cols.clone()]);
+                let out_blocks = out.axis_chunks_iter_mut(Axis(0), OUT_ROW_BLOCK);
+                let out_row_blocks = self.out_row_blocks(&out_cols).par_iter();
+                for_each(
+                    out_row_blocks.zip(out_blocks),
+                    parallel,
+                    |(out_rows, out)| {
+                        arch.dispatch(TriangleBlock {
+                            l: &l[out_rows.clone()],
+                            r: &r,
+                            out,
+                            diag: out_rows.start - out_cols.start,
+                        })
+                    },
+                );
             }
         }
     }
 }
 
 /// `out[cols, cols] = (X - center)[rows, cols].T @ diag(d[rows]) @ (X - center)[rows, cols]`.
-/// `out` is `out_m x out_m`, row-major and zeroed; `d` has an entry per row
-/// of `X`. An index outside `X` is an error.
+/// `out` is square with a row per selected column, row-major and zeroed;
+/// `d` has an entry per row of `X`. An index outside `X` is an error.
 pub fn sandwich<F: SimdFloat>(
     x: Centered<'_, F>,
     d: &[F],
@@ -383,8 +380,8 @@ pub fn sandwich<F: SimdFloat>(
     assert_eq!(d.len(), x.nrows(), "d has an entry per row of X");
     rows.check(x.nrows(), "row")?;
     cols.check(x.ncols(), "column")?;
-    let (in_n, out_m) = (rows.len(x.nrows()), cols.len(x.ncols()));
-    if in_n == 0 || out_m == 0 {
+    let (n_rows, n_cols) = (rows.len(x.nrows()), cols.len(x.ncols()));
+    if n_rows == 0 || n_cols == 0 {
         return Ok(());
     }
     let plan = Sandwich {
@@ -392,23 +389,29 @@ pub fn sandwich<F: SimdFloat>(
         d,
         rows,
         cols,
-        n_cols: out_m,
-        x_rows: Blocks::new(0..in_n, KSTEP),
-        out_cols: Blocks::new(0..out_m, KSTEP),
+        n_cols,
+        x_row_blocks: Blocks::new(0..n_rows, X_ROW_BLOCK),
+        out_col_blocks: Blocks::new(0..n_cols, OUT_COL_BLOCK),
     };
-    let (split, n_workers) = if in_n / KSTEP > out_m / THRESH1D {
-        let n_workers = plan.x_rows.len().min(rayon::current_num_threads());
-        (Split::XRows, n_workers.max(1))
+    // More blocks of rows of `X` than of rows of `out`: split the former.
+    let (split, n_workers) = if n_rows / X_ROW_BLOCK > n_cols / OUT_ROW_BLOCK {
+        let threads = rayon::current_num_threads();
+        (Split::XRows, plan.x_row_blocks.len().min(threads))
     } else {
         (Split::OutRows, 1)
     };
     let arch = Arch::new();
     partial_sums(n_workers, out, |w, out| {
-        let out = ArrayViewMut2::from_shape((out_m, out_m), out).expect("out is square");
-        plan.walk(arch, plan.x_rows.part(w, n_workers), split, out)
+        let x_row_blocks = plan.x_row_blocks.part(w, n_workers);
+        plan.walk(arch, x_row_blocks, split, square(out, n_cols))
     });
-    mirror_lower_triangle(ArrayViewMut2::from_shape((out_m, out_m), out).expect("out is square"));
+    mirror_lower_triangle(square(out, n_cols));
     Ok(())
+}
+
+/// `out` as the `n x n` matrix it holds row by row.
+fn square<F>(out: &mut [F], n: usize) -> ArrayViewMut2<'_, F> {
+    ArrayViewMut2::from_shape((n, n), out).expect("out is square")
 }
 
 // ---------------------------------------------------------------------------
@@ -494,116 +497,92 @@ impl<F: SimdFloat, const SQUARE: bool> WithSimd for LaneBlock<'_, '_, '_, F, SQU
     type Output = ();
 
     #[inline(always)]
-    fn with_simd<S: Simd>(self, simd: S) {
-        let Self {
-            product,
-            lanes,
-            entries,
-            dot,
-            res,
-        } = self;
-        let (a, v) = (product.a, product.v);
-        // One instantiation of the sweep per kind of center and product.
-        macro_rules! sweep {
-            ($centers:expr) => {
-                if dot {
-                    sweep::<S, F, _, true, SQUARE>(simd, a, &lanes, &entries, $centers, v, res)
-                } else {
-                    sweep::<S, F, _, false, SQUARE>(simd, a, &lanes, &entries, $centers, v, res)
-                }
-            };
-        }
+    fn with_simd<S: Simd>(mut self, simd: S) {
+        let product = self.product;
         match (product.lanes_are_columns, product.center) {
-            (true, center) => sweep!(PerLane(center)),
-            (false, Some(center)) => sweep!(PerEntry(center)),
-            (false, None) => sweep!(Uncentered),
+            (true, center) => self.sweep(simd, PerLane(center)),
+            (false, Some(center)) => self.sweep(simd, PerEntry(center)),
+            (false, None) => self.sweep(simd, Uncentered),
         }
     }
 }
 
-/// The lanes of a block, four at a time and then one by one.
-#[inline(always)]
-fn sweep<S: Simd, F: SimdFloat, C: LaneCenters<F>, const DOT: bool, const SQUARE: bool>(
-    simd: S,
-    a: ArrayView2<'_, F>,
-    lanes: &IndexBlock<'_>,
-    entries: &IndexBlock<'_>,
-    centers: C,
-    v: &[F],
-    res: &mut [F],
-) {
-    let rest = 0..lanes.len();
-    let rest = sweep_by::<S, F, C, 4, DOT, SQUARE>(simd, a, lanes, rest, entries, centers, v, res);
-    sweep_by::<S, F, C, 1, DOT, SQUARE>(simd, a, lanes, rest, entries, centers, v, res);
-}
-
-/// The lanes at `positions` of the block, `N` at a time; returns the
-/// positions that are left over.
-///
-/// Lanes whose entries are a contiguous range in `X` are read as slices by
-/// the SIMD kernels; otherwise (a selection of entries, or a view with a
-/// stride in both directions) entry by entry, with the same arithmetic per
-/// lane. `v` is indexed like `X`: by entry for the dot products, by lane for
-/// the axpys.
-#[inline(always)]
-#[allow(clippy::too_many_arguments)]
-fn sweep_by<
-    S: Simd,
-    F: SimdFloat,
-    C: LaneCenters<F>,
-    const N: usize,
-    const DOT: bool,
-    const SQUARE: bool,
->(
-    simd: S,
-    a: ArrayView2<'_, F>,
-    lanes: &IndexBlock<'_>,
-    positions: Range<usize>,
-    entries: &IndexBlock<'_>,
-    centers: C,
-    v: &[F],
-    res: &mut [F],
-) -> Range<usize> {
-    let (groups, rest) = tiles(positions, N);
-    for p in groups {
-        let ids: [usize; N] = std::array::from_fn(|t| lanes.get(p + t));
-        let x = ids.map(|lane| a.index_axis_move(Axis(1), lane));
-        let c = centers.of(ids);
-        // The entries as slices, where they are a contiguous range in `X`
-        // (the lanes all have the same stride).
-        let slices = match entries {
-            IndexBlock::Range(e) if x[0].to_slice().is_some() => {
-                let x = x.map(|x| &x.to_slice().expect("lanes have one stride")[e.clone()]);
-                Some((x, c.slice(e.clone()), e.clone()))
-            }
-            _ => None,
-        };
-        let selected = |e: &i32| *e as usize;
-        if DOT {
-            let sums = match (slices, entries) {
-                (Some((x, c, e)), _) => dot_lanes::<S, F, _, N, SQUARE>(simd, x, c, &v[e]),
-                (None, IndexBlock::Range(e)) => dot_lanes_at::<F, _, N, SQUARE>(x, e.clone(), c, v),
-                (None, IndexBlock::Selected(e)) => {
-                    dot_lanes_at::<F, _, N, SQUARE>(x, e.iter().map(selected), c, v)
-                }
-            };
-            for (res, sum) in res[p..p + N].iter_mut().zip(sums) {
-                *res += sum;
-            }
+impl<F: SimdFloat, const SQUARE: bool> LaneBlock<'_, '_, '_, F, SQUARE> {
+    /// The lanes of the block, four at a time and then one by one. The
+    /// kernels are compiled once per kind of center and per product.
+    #[inline(always)]
+    fn sweep<S: Simd, C: LaneCenters<F>>(&mut self, simd: S, centers: C) {
+        let all = 0..self.lanes.len();
+        if self.dot {
+            let rest = self.sweep_by::<S, C, 4, true>(simd, centers, all);
+            self.sweep_by::<S, C, 1, true>(simd, centers, rest);
         } else {
-            let w = ids.map(|lane| v[lane]);
-            match (slices, entries) {
-                (Some((x, c, _)), _) => axpy_lanes::<S, F, _, N, SQUARE>(simd, x, c, w, res),
-                (None, IndexBlock::Range(e)) => {
-                    axpy_lanes_at::<F, _, N, SQUARE>(x, e.clone(), c, w, res)
+            let rest = self.sweep_by::<S, C, 4, false>(simd, centers, all);
+            self.sweep_by::<S, C, 1, false>(simd, centers, rest);
+        }
+    }
+
+    /// The lanes at `positions` of the block, `N` at a time: their dot
+    /// products if `DOT`, their sum across otherwise. Returns the positions
+    /// that are left over.
+    ///
+    /// Lanes whose entries are a contiguous range in `X` are read as slices
+    /// by the SIMD kernels; otherwise (a selection of entries, or a view
+    /// with a stride in both directions) entry by entry, with the same
+    /// arithmetic per lane. `v` is indexed like `X`: by entry for the dot
+    /// products, by lane for the sums across.
+    #[inline(always)]
+    fn sweep_by<S: Simd, C: LaneCenters<F>, const N: usize, const DOT: bool>(
+        &mut self,
+        simd: S,
+        centers: C,
+        positions: Range<usize>,
+    ) -> Range<usize> {
+        let (a, v) = (self.product.a, self.product.v);
+        let (lanes, entries, res) = (&self.lanes, &self.entries, &mut *self.res);
+        let (groups, rest) = tiles(positions, N);
+        for p in groups {
+            let ids: [usize; N] = std::array::from_fn(|t| lanes.get(p + t));
+            let x = ids.map(|lane| a.index_axis_move(Axis(1), lane));
+            let c = centers.of(ids);
+            // The entries as slices, where they are a contiguous range in `X`
+            // (the lanes all have the same stride).
+            let slices = match entries {
+                IndexBlock::Range(e) if x[0].to_slice().is_some() => {
+                    let x = x.map(|x| &x.to_slice().expect("lanes have one stride")[e.clone()]);
+                    Some((x, c.slice(e.clone()), e.clone()))
                 }
-                (None, IndexBlock::Selected(e)) => {
-                    axpy_lanes_at::<F, _, N, SQUARE>(x, e.iter().map(selected), c, w, res)
+                _ => None,
+            };
+            let selected = |e: &i32| *e as usize;
+            if DOT {
+                let sums = match (slices, entries) {
+                    (Some((x, c, e)), _) => dot_lanes::<S, F, _, N, SQUARE>(simd, x, c, &v[e]),
+                    (None, IndexBlock::Range(e)) => {
+                        dot_lanes_at::<F, _, N, SQUARE>(x, e.clone(), c, v)
+                    }
+                    (None, IndexBlock::Selected(e)) => {
+                        dot_lanes_at::<F, _, N, SQUARE>(x, e.iter().map(selected), c, v)
+                    }
+                };
+                for (res, sum) in res[p..p + N].iter_mut().zip(sums) {
+                    *res += sum;
+                }
+            } else {
+                let w = ids.map(|lane| v[lane]);
+                match (slices, entries) {
+                    (Some((x, c, _)), _) => axpy_lanes::<S, F, _, N, SQUARE>(simd, x, c, w, res),
+                    (None, IndexBlock::Range(e)) => {
+                        axpy_lanes_at::<F, _, N, SQUARE>(x, e.clone(), c, w, res)
+                    }
+                    (None, IndexBlock::Selected(e)) => {
+                        axpy_lanes_at::<F, _, N, SQUARE>(x, e.iter().map(selected), c, w, res)
+                    }
                 }
             }
         }
+        rest
     }
-    rest
 }
 
 /// Which way a product is cut into blocks, and with them split between the
@@ -910,9 +889,10 @@ mod tests {
     #[test]
     fn sandwich_matches_reference() {
         let mut rng = Rng::new(11);
-        // (n, m): a tall k-parallel shape, a column-parallel one, odd sizes
-        // that exercise the 2x2 and 1x1 remainder tiles, and one with several
-        // cache blocks and column blocks of `out`.
+        // (n, m): a tall shape that splits the rows of `X`, one that splits
+        // the rows of `out`, odd sizes that exercise the 2x2 and 1x1
+        // remainder tiles, and one with several sweeps and column blocks of
+        // `out`.
         for &(n, m) in &[(3000usize, 7usize), (600, 70), (131, 37), (45, 531)] {
             let data = Array2::from_shape_vec((n, m), rng.values(n * m, 5.0)).unwrap();
             let d = rng.values(n, 1.5);
