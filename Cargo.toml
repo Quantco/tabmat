@@ -7,7 +7,7 @@ name = "tabmat"
 description = "Rust kernels of tabmat (the tabmat.crabmat extension module)"
 version = "0.0.0"
 edition = "2021"
-rust-version = "1.85"
+rust-version = "1.89" # the AVX-512 types that pulp's x86-v4 needs
 publish = false
 license = "BSD-3-Clause"
 
@@ -21,7 +21,9 @@ pyo3 = { version = "0.30", features = ["extension-module"] }
 numpy = "0.30"
 ndarray = { version = "0.17", features = ["rayon"] } # the version numpy uses; rayon for Zip::par_for_each
 rayon = "1.10"
-pulp = "0.22"
+# x86-v4 adds an AVX-512 instantiation of the SIMD kernels next to the AVX2
+# one; which one runs is decided at run time.
+pulp = { version = "0.22", features = ["x86-v4"] }
 
 [profile.release]
 opt-level = 3

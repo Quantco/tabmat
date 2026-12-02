@@ -53,8 +53,8 @@
 //! product runs on one thread.
 //!
 //! The register tile is written against the `pulp` crate: portable SIMD
-//! with runtime dispatch (NEON on aarch64, SSE/AVX2 chosen at run time on
-//! x86-64, scalar otherwise) on stable Rust, so one tile serves every
+//! with runtime dispatch (NEON on aarch64; AVX-512, AVX2 or scalar code
+//! chosen at run time on x86-64) on stable Rust, so one tile serves every
 //! target. Scratch panels are plain `Vec`s: the vector loads need no
 //! alignment, and a paired measurement showed 64-byte aligned buffers to
 //! make no difference.
