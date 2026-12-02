@@ -57,8 +57,8 @@ fn sandwich_of<'py, F: PyFloat + SimdFloat>(
     let (d, center) = (ro_slice(&d), center.as_ref().map(|c| ro_slice(c)));
     let rows = rows.as_ref().map(|r| ro_slice(r));
     let cols = cols.as_ref().map(|c| ro_slice(c));
-    let rows = Selection::new(rows.as_deref(), n);
-    let cols = Selection::from(cols.as_deref());
+    let rows = Selection::unordered(rows.as_deref(), n);
+    let cols = Selection::ordered(cols.as_deref());
     let x = Centered {
         x: x.as_array(),
         center: center.as_deref(),
@@ -123,13 +123,13 @@ fn product<'py, F: PyFloat + SimdFloat, const TRANSPOSE: bool>(
     let (v, center) = (ro_slice(&v), center.as_ref().map(|c| ro_slice(c)));
     let rows = rows.as_ref().map(|r| ro_slice(r));
     let cols = cols.as_ref().map(|c| ro_slice(c));
-    // The axis that is summed over is unrestricted if every entry is
-    // listed; along the other one the list says where the result goes.
+    // The axis that is summed over is unordered; along the other one the
+    // list says where the result goes.
     let (rows, cols) = (rows.as_deref(), cols.as_deref());
     let (rows, cols) = if TRANSPOSE {
-        (Selection::new(rows, n), Selection::from(cols))
+        (Selection::unordered(rows, n), Selection::ordered(cols))
     } else {
-        (Selection::from(rows), Selection::new(cols, m))
+        (Selection::ordered(rows), Selection::unordered(cols, m))
     };
     let x = Centered {
         x: x.as_array(),

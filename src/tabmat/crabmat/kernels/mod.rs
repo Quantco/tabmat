@@ -528,15 +528,24 @@ pub enum Selection<'a> {
 }
 
 impl<'a> Selection<'a> {
-    /// The selection a Python argument stands for: `None` is every entry,
-    /// and so is an index array with one entry per element of the axis
-    /// (judged by its length alone, as in the Cython original; the Python
-    /// layer passes `None` in that case anyway).
-    pub fn new(subset: Option<&'a [i32]>, axis_len: usize) -> Self {
+    /// The selection an index array stands for along an axis whose order
+    /// does not matter, because it is summed over or only used as a set:
+    /// `None` is every entry, and so is an array with an entry per element
+    /// of the axis, judged by its length alone (the indices are assumed to
+    /// be unique, as in the Cython original).
+    pub fn unordered(subset: Option<&'a [i32]>, axis_len: usize) -> Self {
         match subset {
             Some(idx) if idx.len() != axis_len => Selection::Subset(idx),
             _ => Selection::All,
         }
+    }
+
+    /// The selection of exactly the entries an index array lists, in its
+    /// order, for an axis along which the order of the result matters: an
+    /// array that lists every entry may still permute them. `None` is every
+    /// entry.
+    pub fn ordered(subset: Option<&'a [i32]>) -> Self {
+        subset.map_or(Selection::All, Selection::Subset)
     }
 
     /// The number of selected entries of an axis of `axis_len` entries.
@@ -554,15 +563,6 @@ impl<'a> Selection<'a> {
             Selection::All => Ok(()),
             Selection::Subset(idx) => check_indices(idx, axis_len, what),
         }
-    }
-}
-
-/// The selection of exactly the listed entries in their order, for an axis
-/// along which the order of the result matters: an index array that lists
-/// every entry may still permute them.
-impl<'a> From<Option<&'a [i32]>> for Selection<'a> {
-    fn from(subset: Option<&'a [i32]>) -> Self {
-        subset.map_or(Selection::All, Selection::Subset)
     }
 }
 
@@ -1086,6 +1086,25 @@ mod tests {
         );
         assert!(check_indices(&[-1i32], 3, "row").is_err());
         assert!(check_indices::<i32>(&[], 0, "row").is_ok());
+    }
+
+    #[test]
+    fn unordered_selections_of_every_entry_are_all() {
+        let every: &[i32] = &[2, 0, 1];
+        assert!(matches!(Selection::unordered(None, 3), Selection::All));
+        assert!(matches!(
+            Selection::unordered(Some(every), 3),
+            Selection::All
+        ));
+        assert!(matches!(
+            Selection::unordered(Some(&every[1..]), 3),
+            Selection::Subset([0, 1])
+        ));
+        assert!(matches!(Selection::ordered(None), Selection::All));
+        assert!(matches!(
+            Selection::ordered(Some(every)),
+            Selection::Subset([2, 0, 1])
+        ));
     }
 
     #[test]

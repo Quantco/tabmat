@@ -1124,17 +1124,27 @@ mod tests {
             let sub_cols = rng.subset(m);
             for (name, arr) in layouts(&data) {
                 let x = view(name, &arr);
-                for (rows, cols) in [(None, &all_cols), (Some(&sub_rows[..]), &sub_cols)] {
+                for (rows, cols) in [(None, None), (Some(&sub_rows[..]), Some(&sub_cols[..]))] {
                     for center in [None, Some(&center[..])] {
-                        let expected =
-                            reference_sandwich(x, &d, rows.unwrap_or(&all_rows), cols, center);
+                        let expected = reference_sandwich(
+                            x,
+                            &d,
+                            rows.unwrap_or(&all_rows),
+                            cols.unwrap_or(&all_cols),
+                            center,
+                        );
                         let op = Centered { x, center };
                         for threads in THREADS {
                             let mut first = None;
                             for _ in 0..2 {
                                 let out = with_threads(threads, || {
-                                    sandwich(op, &d, rows.into(), Selection::new(Some(cols), m))
-                                        .unwrap()
+                                    sandwich(
+                                        op,
+                                        &d,
+                                        Selection::ordered(rows),
+                                        Selection::ordered(cols),
+                                    )
+                                    .unwrap()
                                 });
                                 let out = out.into_raw_vec_and_offset().0;
                                 assert_close(
@@ -1188,13 +1198,19 @@ mod tests {
                                     // an output over the whole axis.
                                     let (mut out_m, mut out_r) = (vec![1.0; n], vec![1.0; m]);
                                     with_threads(threads, || {
-                                        matvec(op, &v_cols, rows.into(), cols.into(), &mut out_m)
-                                            .unwrap();
+                                        matvec(
+                                            op,
+                                            &v_cols,
+                                            Selection::ordered(rows),
+                                            Selection::ordered(cols),
+                                            &mut out_m,
+                                        )
+                                        .unwrap();
                                         transpose_matvec(
                                             op,
                                             &v_rows,
-                                            rows.into(),
-                                            cols.into(),
+                                            Selection::ordered(rows),
+                                            Selection::ordered(cols),
                                             &mut out_r,
                                         )
                                         .unwrap();
