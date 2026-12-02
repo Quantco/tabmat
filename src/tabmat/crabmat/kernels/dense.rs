@@ -546,50 +546,19 @@ const ENTRY_BLOCK: usize = 4096;
 /// product on few lanes uses shorter blocks, several per thread.
 const LANE_BLOCK: usize = 1024;
 
-/// The centers of the lanes of a product: [`Self::of`] gives the kernels
-/// the center of one lane.
-trait LaneCenters<F: SimdFloat>: Copy {
-    type Of: Center<F>;
-    fn of(self, lane: usize) -> Self::Of;
-}
-
-/// The centers of lanes that are columns of `X`: one number per lane, zero
-/// without a center.
+/// The centers of the lanes of a product, decided once from the layout of
+/// `X` ([`Product::new`]) and turned into a function from a lane to its
+/// [`Center`] where the block is dispatched ([`LaneBlock`]).
 #[derive(Clone, Copy)]
-struct PerLane<'a, F>(Option<&'a [F]>);
-
-impl<F: SimdFloat> LaneCenters<F> for PerLane<'_, F> {
-    type Of = F;
-
-    #[inline(always)]
-    fn of(self, lane: usize) -> F {
-        self.0.map_or(F::default(), |center| center[lane])
-    }
-}
-
-/// The centers of lanes that are rows of `X`: one per entry, the same in
-/// every lane.
-#[derive(Clone, Copy)]
-struct PerEntry<'a, F>(&'a [F]);
-
-impl<'a, F: SimdFloat> LaneCenters<F> for PerEntry<'a, F> {
-    type Of = &'a [F];
-
-    #[inline(always)]
-    fn of(self, _: usize) -> &'a [F] {
-        self.0
-    }
-}
-
-/// No centers.
-#[derive(Clone, Copy)]
-struct Uncentered;
-
-impl<F: SimdFloat> LaneCenters<F> for Uncentered {
-    type Of = ();
-
-    #[inline(always)]
-    fn of(self, _: usize) {}
+enum LaneCenters<'a, F> {
+    /// The lanes are columns of `X`: one number per lane, zero without a
+    /// center.
+    PerLane(Option<&'a [F]>),
+    /// The lanes are rows of `X`: one number per entry, the same in every
+    /// lane.
+    PerEntry(&'a [F]),
+    /// The lanes are rows of `X`, and there is no center.
+    Uncentered,
 }
 
 /// What a product does with its lanes.
@@ -623,26 +592,28 @@ impl<F: SimdFloat> WithSimd for LaneBlock<'_, '_, '_, F> {
 
     #[inline(always)]
     fn with_simd<S: Simd>(mut self, simd: S) {
-        let product = self.product;
-        match (product.lanes_are_columns, product.center) {
-            (true, center) => self.sweep(simd, PerLane(center)),
-            (false, Some(center)) => self.sweep(simd, PerEntry(center)),
-            (false, None) => self.sweep(simd, Uncentered),
+        match self.product.centers {
+            LaneCenters::PerLane(centers) => {
+                self.sweep(simd, move |lane| centers.map_or(F::default(), |c| c[lane]))
+            }
+            LaneCenters::PerEntry(centers) => self.sweep(simd, move |_| centers),
+            LaneCenters::Uncentered => self.sweep(simd, |_| ()),
         }
     }
 }
 
 impl<F: SimdFloat> LaneBlock<'_, '_, '_, F> {
-    /// The lanes of the block. This is where what the block computes
-    /// becomes the compile-time parameters of the kernels, so that each
-    /// kernel is compiled once per kind of center and per product.
+    /// The lanes of the block, `center_of(lane)` giving the center of a lane.
+    /// This is where what the block computes becomes the compile-time
+    /// parameters of the kernels, so that each kernel is compiled once per
+    /// kind of center and per product.
     #[inline(always)]
-    fn sweep<S: Simd, C: LaneCenters<F>>(&mut self, simd: S, centers: C) {
+    fn sweep<S: Simd, C: Center<F>>(&mut self, simd: S, center_of: impl Fn(usize) -> C + Copy) {
         match (self.reduce, self.square) {
-            (Reduce::AlongLanes, false) => self.sweep_all::<S, C, true, false>(simd, centers),
-            (Reduce::AlongLanes, true) => self.sweep_all::<S, C, true, true>(simd, centers),
-            (Reduce::AcrossLanes, false) => self.sweep_all::<S, C, false, false>(simd, centers),
-            (Reduce::AcrossLanes, true) => self.sweep_all::<S, C, false, true>(simd, centers),
+            (Reduce::AlongLanes, false) => self.sweep_all::<S, C, true, false>(simd, center_of),
+            (Reduce::AlongLanes, true) => self.sweep_all::<S, C, true, true>(simd, center_of),
+            (Reduce::AcrossLanes, false) => self.sweep_all::<S, C, false, false>(simd, center_of),
+            (Reduce::AcrossLanes, true) => self.sweep_all::<S, C, false, true>(simd, center_of),
         }
     }
 
@@ -650,14 +621,14 @@ impl<F: SimdFloat> LaneBlock<'_, '_, '_, F> {
     /// dot products if `DOT`, their sum across otherwise, with the centered
     /// entries squared if `SQUARE`.
     #[inline(always)]
-    fn sweep_all<S: Simd, C: LaneCenters<F>, const DOT: bool, const SQUARE: bool>(
+    fn sweep_all<S: Simd, C: Center<F>, const DOT: bool, const SQUARE: bool>(
         &mut self,
         simd: S,
-        centers: C,
+        center_of: impl Fn(usize) -> C + Copy,
     ) {
         let all = 0..self.lanes.len();
-        let rest = self.sweep_by::<S, C, 4, DOT, SQUARE>(simd, centers, all);
-        self.sweep_by::<S, C, 1, DOT, SQUARE>(simd, centers, rest);
+        let rest = self.sweep_by::<S, C, 4, DOT, SQUARE>(simd, center_of, all);
+        self.sweep_by::<S, C, 1, DOT, SQUARE>(simd, center_of, rest);
     }
 
     /// The lanes at `positions` of the block, `N` at a time; returns the
@@ -669,10 +640,10 @@ impl<F: SimdFloat> LaneBlock<'_, '_, '_, F> {
     /// arithmetic per lane. `v` is indexed like `X`: by entry for the dot
     /// products, by lane for the sums across.
     #[inline(always)]
-    fn sweep_by<S: Simd, C: LaneCenters<F>, const N: usize, const DOT: bool, const SQUARE: bool>(
+    fn sweep_by<S: Simd, C: Center<F>, const N: usize, const DOT: bool, const SQUARE: bool>(
         &mut self,
         simd: S,
-        centers: C,
+        center_of: impl Fn(usize) -> C + Copy,
         positions: Range<usize>,
     ) -> Range<usize> {
         let (a, v) = (self.product.a, self.product.v);
@@ -681,7 +652,7 @@ impl<F: SimdFloat> LaneBlock<'_, '_, '_, F> {
         for p in groups {
             let ids: [usize; N] = std::array::from_fn(|t| lanes.get(p + t));
             let x = ids.map(|lane| a.index_axis_move(Axis(1), lane));
-            let c = ids.map(|lane| centers.of(lane));
+            let c = ids.map(center_of);
             // The entries as slices, where they are a contiguous range in `X`
             // (the lanes all have the same stride).
             let slices = match entries {
@@ -816,8 +787,7 @@ struct Product<'x, 'a, F> {
     /// `X`, or its transpose when the rows of `X` are its lanes: the lanes
     /// are the columns of this view.
     a: ArrayView2<'x, F>,
-    lanes_are_columns: bool,
-    center: Option<&'x [F]>,
+    centers: LaneCenters<'x, F>,
     v: &'a [F],
     /// The selected lanes and the selected entries of each (`None` for
     /// all), and how many they are.
@@ -856,6 +826,11 @@ impl<'x, 'a, F: SimdFloat> Product<'x, 'a, F> {
         } else {
             (x.x.reversed_axes(), rows, cols, n_rows, n_cols)
         };
+        let centers = match (lanes_are_columns, x.center) {
+            (true, center) => LaneCenters::PerLane(center),
+            (false, Some(center)) => LaneCenters::PerEntry(center),
+            (false, None) => LaneCenters::Uncentered,
+        };
         let threads = if n_rows * n_cols > PARALLEL_MIN_WORK {
             rayon::current_num_threads()
         } else {
@@ -875,8 +850,7 @@ impl<'x, 'a, F: SimdFloat> Product<'x, 'a, F> {
         };
         Self {
             a,
-            lanes_are_columns,
-            center: x.center,
+            centers,
             v,
             lanes,
             entries,
