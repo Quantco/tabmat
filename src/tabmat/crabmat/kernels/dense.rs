@@ -15,7 +15,7 @@
 //!
 //! # The sandwich product
 //!
-//! `dense_sandwich` is a BLIS/GotoBLAS-style blocked kernel for
+//! [`sandwich`] is a BLIS/GotoBLAS-style blocked kernel for
 //! `out = X[rows, cols].T @ diag(d[rows]) @ X[rows, cols]`, computing only the
 //! lower triangle of `out` and mirroring it at the end. With the block
 //! sizes [`THRESH1D`] `= 32`, [`KSTEP`] `= 512` and [`INNERBLOCK`] `= 128`:
@@ -63,13 +63,14 @@
 //!
 //! # The matrix-vector products
 //!
-//! `dense_matvec`, `dense_rmatvec` and the weighted sums of squares take
+//! [`matvec`], [`transpose_matvec`] and the weighted sums of squares take
 //! `rows` and `cols` as `None` for "all of them". They are one walk over
 //! the *lanes* of `X`, its contiguous direction (the columns for Fortran
 //! order, the rows for C order), with two kernels ([`Product`]): a dot
 //! product along every lane, or the sum of the lanes across them, four lanes
-//! at a time. `matvec` on rows is `rmatvec` on columns and the other way
-//! round, and the sums of squares are `rmatvec` with squared entries. Lanes
+//! at a time. `matvec` on rows is `transpose_matvec` on columns and the other
+//! way round, and the sums of squares are `transpose_matvec` with squared
+//! entries. Lanes
 //! whose entries are a contiguous range are read as slices by the SIMD
 //! kernels ([`dot_lanes`], [`axpy_lanes`]), others entry by entry
 //! ([`dot_lanes_at`], [`axpy_lanes_at`]) with the same arithmetic per lane.
@@ -88,8 +89,9 @@ use pulp::{Arch, Simd, WithSimd};
 use rayon::prelude::*;
 
 use super::{
-    axpy_lanes, axpy_lanes_at, dot_lanes, dot_lanes_at, for_each, mirror_lower_triangle,
-    partial_sums, unzip, Blocks, Center, Centered, Float, IndexBlock, SimdFloat,
+    axpy_lanes, axpy_lanes_at, check_indices, dot_lanes, dot_lanes_at, for_each,
+    mirror_lower_triangle, partial_sums, unzip, Blocks, Center, Centered, Float, IndexBlock,
+    IndexError, SimdFloat,
 };
 
 // ---------------------------------------------------------------------------
@@ -370,19 +372,21 @@ impl<F: SimdFloat> Sandwich<'_, '_, F> {
 }
 
 /// `out[cols, cols] = (X - center)[rows, cols].T @ diag(d[rows]) @ (X - center)[rows, cols]`.
-/// `out` is `out_m x out_m`, row-major and zeroed; `rows` is `None` for all
-/// rows, and the indices have been checked against the shape of `X`, of
-/// whose rows `d` has an entry each.
+/// `out` is `out_m x out_m`, row-major and zeroed; `d` has an entry per row
+/// of `X`. `rows` is `None` for all rows; an index outside `X` is an error.
 pub fn sandwich<F: SimdFloat>(
     x: Centered<'_, F>,
     d: &[F],
     rows: Option<&[i32]>,
     cols: &[i32],
     out: &mut [F],
-) {
+) -> Result<(), IndexError> {
+    assert_eq!(d.len(), x.nrows(), "d has an entry per row of X");
+    check_selection(rows, x.nrows(), "row")?;
+    check_indices(cols, x.ncols(), "column")?;
     let (in_n, out_m) = (rows.map_or(x.nrows(), |r| r.len()), cols.len());
     if in_n == 0 || out_m == 0 {
-        return;
+        return Ok(());
     }
     let plan = Sandwich {
         x,
@@ -404,6 +408,16 @@ pub fn sandwich<F: SimdFloat>(
         plan.walk(arch, plan.x_rows.part(w, n_workers), split, out)
     });
     mirror_lower_triangle(ArrayViewMut2::from_shape((out_m, out_m), out).expect("out is square"));
+    Ok(())
+}
+
+/// Checks a row or column selection against the length of its axis.
+fn check_selection(
+    selection: Option<&[i32]>,
+    len: usize,
+    what: &'static str,
+) -> Result<(), IndexError> {
+    selection.map_or(Ok(()), |indices| check_indices(indices, len, what))
 }
 
 // ---------------------------------------------------------------------------
@@ -616,10 +630,11 @@ enum BlockAxis {
 /// `X`: its columns if they are contiguous, its rows otherwise.
 ///
 /// In terms of lanes there are only two products. Along the lanes, every
-/// lane is reduced to a dot product with the vector: that is `rmatvec` when
+/// lane is reduced to a dot product with the vector: that is
+/// `transpose_matvec` when
 /// the lanes are columns and `matvec` when they are rows. Across them, the
 /// lanes are added up, each times its entry of the vector: `matvec` for
-/// columns, `rmatvec` for rows. Both take four lanes at a time, so that one
+/// columns, `transpose_matvec` for rows. Both take four lanes at a time, so that one
 /// pass over the vector they share serves four lanes.
 ///
 /// Either product can be cut into blocks along either axis
@@ -747,59 +762,60 @@ impl<'x, 'a, F: SimdFloat> Product<'x, 'a, F> {
             });
         }
     }
-
-    /// `out[rows] = (X - center)[rows, cols] @ v[cols]`.
-    fn matvec(&self, out: &mut [F]) {
-        self.run::<false>(!self.lanes_are_columns, out)
-    }
-
-    /// `out[cols] = (X - center)[rows, cols].T @ v[rows]`, the centered
-    /// entries squared first if `SQUARE`.
-    fn rmatvec<const SQUARE: bool>(&self, out: &mut [F]) {
-        self.run::<SQUARE>(self.lanes_are_columns, out)
-    }
 }
 
-/// `out = (X - center)[rows, cols] @ v[cols]`; `out` has `n_rows` zeroed
-/// entries, `v` an entry per column of `X`. `None` selects all rows or
-/// columns; the indices have been checked against the shape of `X`.
+/// `out = (X - center)[rows, cols] @ v[cols]`; `out` has one zeroed entry
+/// per selected row, `v` an entry per column of `X`. `None` selects all
+/// rows or columns; an index outside `X` is an error.
 pub fn matvec<F: SimdFloat>(
     x: Centered<'_, F>,
     v: &[F],
     rows: Option<&[i32]>,
     cols: Option<&[i32]>,
     out: &mut [F],
-) {
-    Product::new(x, v, rows, cols).matvec(out)
+) -> Result<(), IndexError> {
+    assert_eq!(v.len(), x.ncols(), "v has an entry per column of X");
+    check_selection(rows, x.nrows(), "row")?;
+    check_selection(cols, x.ncols(), "column")?;
+    let product = Product::new(x, v, rows, cols);
+    product.run::<false>(!product.lanes_are_columns, out);
+    Ok(())
 }
 
-/// `out = (X - center)[rows, cols].T @ v[rows]`; `out` has `n_cols` zeroed
-/// entries, `v` an entry per row of `X`. `None` selects all rows or
-/// columns; the indices have been checked against the shape of `X`.
-pub fn rmatvec<F: SimdFloat>(
+/// `out = (X - center)[rows, cols].T @ v[rows]`; `out` has one zeroed entry
+/// per selected column, `v` an entry per row of `X`. `None` selects all
+/// rows or columns; an index outside `X` is an error.
+pub fn transpose_matvec<F: SimdFloat>(
     x: Centered<'_, F>,
     v: &[F],
     rows: Option<&[i32]>,
     cols: Option<&[i32]>,
     out: &mut [F],
-) {
-    Product::new(x, v, rows, cols).rmatvec::<false>(out)
+) -> Result<(), IndexError> {
+    assert_eq!(v.len(), x.nrows(), "v has an entry per row of X");
+    check_selection(rows, x.nrows(), "row")?;
+    check_selection(cols, x.ncols(), "column")?;
+    let product = Product::new(x, v, rows, cols);
+    product.run::<false>(product.lanes_are_columns, out);
+    Ok(())
 }
 
-/// `out[j] = sum_i weights[i] * (X[i, j] - shift[j])**2` over the first
-/// `weights.len()` rows of `X`; `out` and `shift` have one entry per
-/// column of `X`, `weights` at most one per row. This is `rmatvec` with the
-/// centered entries squared.
+/// `out[j] = sum_i weights[i] * (X[i, j] - shift[j])**2`, with `shift` the
+/// center of `x`; `out` has one zeroed entry per column of `X`, `weights`
+/// an entry per row. This is `transpose_matvec` with the centered entries
+/// squared.
 pub fn transpose_square_dot_weights<F: SimdFloat>(
     x: Centered<'_, F>,
     weights: &[F],
     out: &mut [F],
 ) {
-    let x = Centered {
-        x: x.x.slice_move(s![..weights.len(), ..]),
-        center: x.center,
-    };
-    Product::new(x, weights, None, None).rmatvec::<true>(out)
+    assert_eq!(
+        weights.len(),
+        x.nrows(),
+        "weights has an entry per row of X"
+    );
+    let product = Product::new(x, weights, None, None);
+    product.run::<true>(product.lanes_are_columns, out)
 }
 
 #[cfg(test)]
@@ -922,7 +938,9 @@ mod tests {
                             let mut first = None;
                             for _ in 0..2 {
                                 let mut out = vec![0.0; cols.len() * cols.len()];
-                                with_threads(threads, || sandwich(op, &d, rows, cols, &mut out));
+                                with_threads(threads, || {
+                                    sandwich(op, &d, rows, cols, &mut out).unwrap()
+                                });
                                 assert_close(
                                     &out,
                                     &expected,
@@ -949,10 +967,8 @@ mod tests {
         let mut rng = Rng::new(12);
         for &(n, m) in &[(5000usize, 30usize), (300, 9), (2500, 257), (40000, 6)] {
             let data = Array2::from_shape_vec((n, m), rng.values(n * m, 5.0)).unwrap();
-            // `v` may be longer than the axis it is multiplied with (the
-            // bindings only require "at least"): the extra entries are unused.
-            let v_rows = rng.values(n + 3, 0.0);
-            let v_cols = rng.values(m + 3, 0.0);
+            let v_rows = rng.values(n, 0.0);
+            let v_cols = rng.values(m, 0.0);
             let center: Vec<f64> = (0..m).map(|j| data.column(j).mean().unwrap()).collect();
             let sub_rows = rng.subset(n);
             let sub_cols = rng.subset(m);
@@ -975,8 +991,9 @@ mod tests {
                                     let mut out_m = vec![0.0; exp_m.len()];
                                     let mut out_r = vec![0.0; exp_r.len()];
                                     with_threads(threads, || {
-                                        matvec(op, &v_cols, rows, cols, &mut out_m);
-                                        rmatvec(op, &v_rows, rows, cols, &mut out_r);
+                                        matvec(op, &v_cols, rows, cols, &mut out_m).unwrap();
+                                        transpose_matvec(op, &v_rows, rows, cols, &mut out_r)
+                                            .unwrap();
                                     });
                                     assert_close(&out_m, &exp_m, 1e-12, &format!("matvec {what}"));
                                     assert_close(&out_r, &exp_r, 1e-12, &format!("rmatvec {what}"));
@@ -999,20 +1016,14 @@ mod tests {
     #[test]
     fn transpose_square_dot_weights_matches_reference() {
         let mut rng = Rng::new(13);
-        // (n, m, weights): small, with weights for the first rows only, tall
-        // enough for blocks of entries, and wide
-        for &(n, m, n_w) in &[
-            (700usize, 11usize, 700usize),
-            (700, 11, 650),
-            (30000, 5, 30000),
-            (300, 450, 300),
-        ] {
+        // (n, m): small, tall enough for blocks of entries, and wide
+        for &(n, m) in &[(700usize, 11usize), (30000, 5), (300, 450)] {
             let data = Array2::from_shape_vec((n, m), rng.values(n * m, 2.0)).unwrap();
-            let w = rng.values(n_w, 1.0);
+            let w = rng.values(n, 1.0);
             let shift = rng.values(m, 2.0);
             let expected: Vec<f64> = (0..m)
                 .map(|j| {
-                    (0..n_w)
+                    (0..n)
                         .map(|i| w[i] * (data[[i, j]] - shift[j]).powi(2))
                         .sum()
                 })

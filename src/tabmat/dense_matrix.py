@@ -3,12 +3,10 @@ import warnings
 
 import numpy as np
 
-from .crabmat.dense import (
-    dense_matvec,
-    dense_rmatvec,
-    dense_sandwich,
-    transpose_square_dot_weights,
-)
+from .crabmat.dense import matvec as dense_matvec
+from .crabmat.dense import sandwich as dense_sandwich
+from .crabmat.dense import transpose_matvec as dense_transpose_matvec
+from .crabmat.dense import transpose_square_dot_weights
 from .matrix_base import MatrixBase
 from .util import (
     _check_indexer,
@@ -251,7 +249,7 @@ class DenseMatrix(MatrixBase):
         transpose: bool,
         center: np.ndarray | None = None,
     ):
-        # Because the dense_rmatvec takes a row array and col array, it has
+        # Because dense_transpose_matvec takes a row array and col array, it has
         # added overhead compared to a raw matrix vector product. So, when
         # we're not filtering or centering at all, let's just use default numpy
         # dot product.
@@ -291,7 +289,7 @@ class DenseMatrix(MatrixBase):
                 kernel_rows = set_up_rows_or_cols(kernel_rows, self.shape[0])
             if kernel_cols is not None:
                 kernel_cols = set_up_rows_or_cols(kernel_cols, self.shape[1])
-            fast_fnc = dense_rmatvec if transpose else dense_matvec
+            fast_fnc = dense_transpose_matvec if transpose else dense_matvec
 
             def kernel(v):
                 v = prepare_vector(v)
