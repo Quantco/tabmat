@@ -17,21 +17,20 @@
 //!
 //! `dense_sandwich` is a BLIS/GotoBLAS-style blocked kernel for
 //! `out = X[rows, cols].T @ diag(d[rows]) @ X[rows, cols]`, computing only the
-//! lower triangle of `out` and mirroring it at the end. With the defaults
-//! `thresh1d = 32`, `kratio = 16`, `innerblock = 128` and
-//! `kstep = kratio * thresh1d = 512`:
+//! lower triangle of `out` and mirroring it at the end. With the block
+//! sizes [`THRESH1D`] `= 32`, [`KSTEP`] `= 512` and [`INNERBLOCK`] `= 128`:
 //!
-//! - for each block `Rk` of `kstep` selected rows of `X`, the selected,
+//! - for each block `Rk` of `KSTEP` selected rows of `X`, the selected,
 //!   centered columns over those rows are made contiguous: the `L` panel, one
 //!   slice per column of `out`. A column is packed
 //!   ([`Centered::pack_column`]), or simply borrowed from `X` when `X`
 //!   already holds it like that (contiguous columns, all rows, no center);
-//! - for each block `Cj` of `kstep` columns of `out`, the `L` columns of
+//! - for each block `Cj` of `KSTEP` columns of `out`, the `L` columns of
 //!   `Cj` times `d` are packed into the `R` panel, a contiguous multiply;
-//! - for each block `Ci` of `thresh1d` rows of `out` at or below the diagonal
+//! - for each block `Ci` of `THRESH1D` rows of `out` at or below the diagonal
 //!   (`Ci >= Cj`), [`DenseBase`] adds the dot products of the `L` columns of
-//!   `Ci` with the `R` columns to `out[Ci, Cj]`, in `innerblock`-sized cache
-//!   blocks;
+//!   `Ci` with the `R` columns to `out[Ci, Cj]`, `INNERBLOCK` columns at a
+//!   time;
 //! - each cache block is tiled with register tiles of `IB x JB` accumulators
 //!   (4x4 where it fits, 2 and 1 for the remainders), see [`dot_tile`]. The
 //!   sweep over tile columns is clipped at the diagonal so that only the
@@ -45,7 +44,7 @@
 //!
 //! The walk ([`Sandwich::walk`]) is the same whichever level the threads
 //! split ([`Split`]), which depends on the shape: when `X` is tall and narrow
-//! (`in_n / kstep > out_m / thresh1d`, "k-parallel") the threads split the
+//! (`in_n / KSTEP > out_m / THRESH1D`, "k-parallel") the threads split the
 //! `Rk` blocks statically, each walking its share with its own panels into
 //! its own partial `out`, and the partials are summed at the end in worker
 //! order ([`partial_sums`]); otherwise ("column parallel") there is one walk
@@ -96,6 +95,21 @@ use super::{
 // ---------------------------------------------------------------------------
 // Sandwich: the register tile
 // ---------------------------------------------------------------------------
+
+/// Rows of `out` per block `Ci`: the columns of `L` that one task multiplies
+/// with an `R` panel (32 columns of 512 rows are 128 KiB of float64).
+const THRESH1D: usize = 32;
+
+/// Selected rows of `X` per block `Rk`, the length of a panel column, and
+/// columns of `out` per block `Cj`, the width of the part of the `R` panel
+/// that the `Ci` tasks of one step share (512 x 512 float64 are 2 MiB). A
+/// multiple of [`THRESH1D`], so that the `Ci` blocks of every `Cj` are the
+/// same blocks of rows of `out`.
+const KSTEP: usize = 16 * THRESH1D;
+
+/// Columns of `out` that a `Ci` block sweeps before it returns to its first
+/// row: the `R` columns of a sweep are reused for every row of tiles.
+const INNERBLOCK: usize = 128;
 
 /// The micro-kernel: the `IB x JB` dot products `l[ir] . r[jr]` of columns
 /// that all have the same length.
@@ -199,8 +213,8 @@ fn tile_rows<S: Simd, F: SimdFloat, const IB: usize>(
 /// One block of the sandwich: `out[i, j] += l[i] . r[j]` for the entries of
 /// `out` at or below the diagonal, which passes through column `diag` of its
 /// row 0. `out` has a row per column of `l` and a column per column of `r`.
-/// The block is walked in `innerblock`-sized cache blocks, each covered with
-/// the largest register tiles that fit (4, 2 or 1 on a side).
+/// The block is walked [`INNERBLOCK`] columns at a time, each stretch
+/// covered with the largest register tiles that fit (4, 2 or 1 on a side).
 ///
 /// This is the operation that `pulp` dispatches to the instruction set
 /// detected at run time. Everything below the dispatch is
@@ -211,7 +225,6 @@ struct DenseBase<'a, F> {
     r: &'a [&'a [F]],
     out: ArrayViewMut2<'a, F>,
     diag: usize,
-    innerblock: usize,
 }
 
 impl<F: SimdFloat> WithSimd for DenseBase<'_, F> {
@@ -224,15 +237,12 @@ impl<F: SimdFloat> WithSimd for DenseBase<'_, F> {
             r,
             mut out,
             diag,
-            innerblock,
         } = self;
-        for rows in Blocks::new(0..l.len(), innerblock).iter() {
-            for cols in Blocks::new(0..r.len(), innerblock).iter() {
-                let out = &mut out;
-                let rows = tile_rows::<S, F, 4>(simd, l, r, out, diag, rows.clone(), cols.clone());
-                let rows = tile_rows::<S, F, 2>(simd, l, r, out, diag, rows, cols.clone());
-                tile_rows::<S, F, 1>(simd, l, r, out, diag, rows, cols);
-            }
+        for cols in Blocks::new(0..r.len(), INNERBLOCK).iter() {
+            let (out, rows) = (&mut out, 0..l.len());
+            let rows = tile_rows::<S, F, 4>(simd, l, r, out, diag, rows, cols.clone());
+            let rows = tile_rows::<S, F, 2>(simd, l, r, out, diag, rows, cols.clone());
+            tile_rows::<S, F, 1>(simd, l, r, out, diag, rows, cols);
         }
     }
 }
@@ -243,8 +253,8 @@ impl<F: SimdFloat> WithSimd for DenseBase<'_, F> {
 
 /// The operands of the sandwich product and its block plan: the blocks
 /// `Rk` of the selected rows of `X` and the column blocks `Cj` of `out`,
-/// both `kstep` long, and, for each `Cj`, the row blocks `Ci` of `out` of
-/// `thresh1d` rows from the diagonal down ([`Self::out_rows`]).
+/// both [`KSTEP`] long, and, for each `Cj`, the row blocks `Ci` of `out` of
+/// [`THRESH1D`] rows from the diagonal down ([`Self::out_rows`]).
 ///
 /// (`'x` is the lifetime of the view of `X`, `'a` that of the other arrays:
 /// views are invariant in their lifetime, so the two cannot be merged.)
@@ -256,8 +266,6 @@ struct Sandwich<'x, 'a, F> {
     cols: &'a [i32],
     x_rows: Blocks,
     out_cols: Blocks,
-    thresh1d: usize,
-    innerblock: usize,
 }
 
 /// Which level of the sandwich walk the threads split.
@@ -294,10 +302,10 @@ fn pack_runs<'b, F: Float, T: Sync>(
 
 impl<F: SimdFloat> Sandwich<'_, '_, F> {
     /// The row blocks `Ci` of `out` at or below the diagonal block of `cj`;
-    /// `kstep` is a multiple of `thresh1d`, so they are the global
-    /// `thresh1d`-blocks of the rows of `out` from `cj.start` on.
+    /// `KSTEP` is a multiple of `THRESH1D`, so they are the global
+    /// `THRESH1D`-blocks of the rows of `out` from `cj.start` on.
     fn out_rows(&self, cj: &Range<usize>) -> Blocks {
-        Blocks::new(cj.start..self.cols.len(), self.thresh1d)
+        Blocks::new(cj.start..self.cols.len(), THRESH1D)
     }
 
     /// Whether the columns of a row block can be read from `X` in place:
@@ -343,10 +351,10 @@ impl<F: SimdFloat> Sandwich<'_, '_, F> {
                         *r = d * l;
                     }
                 });
-                // The `Ci` blocks own consecutive `thresh1d`-row slices of
+                // The `Ci` blocks own consecutive `THRESH1D`-row slices of
                 // the columns `Cj` of `out`, from row `cj.start` on.
                 let mut out = out.slice_mut(s![cj.start.., cj.clone()]);
-                let out_blocks = out.axis_chunks_iter_mut(Axis(0), self.thresh1d);
+                let out_blocks = out.axis_chunks_iter_mut(Axis(0), THRESH1D);
                 let ci_blocks = self.out_rows(&cj).par_iter();
                 for_each(ci_blocks.zip(out_blocks), parallel, |(ci, out)| {
                     arch.dispatch(DenseBase {
@@ -354,7 +362,6 @@ impl<F: SimdFloat> Sandwich<'_, '_, F> {
                         r: &r,
                         out,
                         diag: ci.start - cj.start,
-                        innerblock: self.innerblock,
                     })
                 });
             }
@@ -366,33 +373,26 @@ impl<F: SimdFloat> Sandwich<'_, '_, F> {
 /// `out` is `out_m x out_m`, row-major and zeroed; `rows` is `None` for all
 /// rows, and the indices have been checked against the shape of `X`, of
 /// whose rows `d` has an entry each.
-#[allow(clippy::too_many_arguments)]
 pub fn sandwich<F: SimdFloat>(
     x: Centered<'_, F>,
     d: &[F],
     rows: Option<&[i32]>,
     cols: &[i32],
     out: &mut [F],
-    thresh1d: usize,
-    kratio: usize,
-    innerblock: usize,
 ) {
     let (in_n, out_m) = (rows.map_or(x.nrows(), |r| r.len()), cols.len());
     if in_n == 0 || out_m == 0 {
         return;
     }
-    let kstep = kratio * thresh1d;
     let plan = Sandwich {
         x,
         d,
         rows,
         cols,
-        x_rows: Blocks::new(0..in_n, kstep),
-        out_cols: Blocks::new(0..out_m, kstep),
-        thresh1d,
-        innerblock,
+        x_rows: Blocks::new(0..in_n, KSTEP),
+        out_cols: Blocks::new(0..out_m, KSTEP),
     };
-    let (split, n_workers) = if in_n / kstep > out_m / thresh1d {
+    let (split, n_workers) = if in_n / KSTEP > out_m / THRESH1D {
         let n_workers = plan.x_rows.len().min(rayon::current_num_threads());
         (Split::XRows, n_workers.max(1))
     } else {
@@ -922,9 +922,7 @@ mod tests {
                             let mut first = None;
                             for _ in 0..2 {
                                 let mut out = vec![0.0; cols.len() * cols.len()];
-                                with_threads(threads, || {
-                                    sandwich(op, &d, rows, cols, &mut out, 32, 16, 128)
-                                });
+                                with_threads(threads, || sandwich(op, &d, rows, cols, &mut out));
                                 assert_close(
                                     &out,
                                     &expected,

@@ -17,17 +17,14 @@ use crate::kernels::{check_indices, Centered};
 /// of `X`. `center` is an optional length-`X.shape[1]` vector (indexed by
 /// the original column index, like `X`); `None` means no centering.
 #[pyfunction]
-#[pyo3(signature = (X, d, rows, cols, thresh1d = 32, kratio = 16, innerblock = 128, center = None))]
-#[allow(non_snake_case, clippy::too_many_arguments)]
+#[pyo3(signature = (X, d, rows, cols, center = None))]
+#[allow(non_snake_case)]
 fn dense_sandwich<'py>(
     py: Python<'py>,
     X: &Bound<'py, PyAny>,
     d: &Bound<'py, PyAny>,
     rows: Option<Arg<'py, i32>>,
     cols: Arg<'py, i32>,
-    thresh1d: usize,
-    kratio: usize,
-    innerblock: usize,
     center: Option<&Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let rows = rows.as_ref().map(|r| ro_slice(r));
@@ -40,11 +37,6 @@ fn dense_sandwich<'py>(
         let center = extract_center::<F>(center, m, "center")?;
         let mut out = vec![F::default(); out_m * out_m];
         if in_n > 0 && out_m > 0 {
-            if thresh1d == 0 || kratio == 0 || innerblock == 0 {
-                return Err(PyValueError::new_err(
-                    "thresh1d, kratio and innerblock must be positive",
-                ));
-            }
             let d = d.extract::<Arg<'py, F>>()?;
             let d = ro_slice(&d);
             if let Some(rows) = &rows {
@@ -57,7 +49,7 @@ fn dense_sandwich<'py>(
             let center = center.as_ref().map(|c| ro_slice(c));
             let x = Centered { x: x.as_array(), center: center.as_deref() };
             py.detach(|| {
-                kernels::sandwich(x, &d, rows.as_deref(), &cols, &mut out, thresh1d, kratio, innerblock)
+                kernels::sandwich(x, &d, rows.as_deref(), &cols, &mut out)
             });
         }
         let out = Array2::from_shape_vec((out_m, out_m), out).expect("shape matches length");
