@@ -130,7 +130,7 @@ available in CSC format. Pseudocode for this sandwich product is
     return np.diag(res)
 
 
-This function is in `ext/categorical/sandwich_categorical`
+This function is `tabmat.crabmat.categorical.sandwich_categorical`.
 
 Cross-sandwich: X.T @ diag(d) @ Y where Y is categorical
 --------------------------------------------------------
@@ -146,12 +146,12 @@ X.T @ diag(d) @ Y is given by
 
 
 So the result will be sparse with at most N elements.
-This function is given by `ext/split/_sandwich_cat_cat`.
+This function is `tabmat.crabmat.categorical.sandwich_cat_cat`.
 
 Cross-sandwich: X.T @ diag(d) @ Y where Y is dense
 --------------------------------------------------
 
-This is `ext/split/sandwich_cat_dense`
+This is `tabmat.crabmat.categorical.sandwich_cat_dense`.
 
 ::
 
@@ -175,10 +175,11 @@ from .crabmat.categorical import (
     csr_structure,
     matvec,
     multiply,
+    sandwich_cat_cat,
+    sandwich_cat_dense,
     sandwich_categorical,
     transpose_matvec,
 )
-from .crabmat.split import sandwich_cat_cat, sandwich_cat_dense
 from .dense_matrix import DenseMatrix
 from .matrix_base import MatrixBase
 from .sparse_matrix import SparseMatrix

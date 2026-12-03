@@ -48,7 +48,8 @@ fn crabmat(m: &Bound<'_, PyModule>) -> PyResult<()> {
     add_submodule(
         m,
         "categorical",
-        "Kernels for :class:`tabmat.CategoricalMatrix` (src/tabmat/crabmat/categorical.rs).",
+        "Kernels for :class:`tabmat.CategoricalMatrix`, including its cross products with \
+         dense and categorical matrices (src/tabmat/crabmat/categorical.rs).",
         categorical::register,
     )?;
     add_submodule(
@@ -66,8 +67,7 @@ fn crabmat(m: &Bound<'_, PyModule>) -> PyResult<()> {
     add_submodule(
         m,
         "split",
-        "Kernels for :class:`tabmat.SplitMatrix` and the cross products of \
-         :class:`tabmat.CategoricalMatrix` (src/tabmat/crabmat/split.rs).",
+        "Kernels for :class:`tabmat.SplitMatrix` (src/tabmat/crabmat/split.rs).",
         split::register,
     )?;
     Ok(())
