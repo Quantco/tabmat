@@ -123,6 +123,7 @@ pub(crate) fn data_of<'py>(obj: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny
 ///
 /// `rows=None` and `cols=None` select all rows and columns; an array that
 /// lists every row also counts as all rows, since the rows are summed over.
+/// The columns may be listed in any order and more than once.
 #[pyfunction]
 #[pyo3(signature = (A, AT, d, rows = None, cols = None))]
 #[allow(non_snake_case)]
@@ -157,8 +158,9 @@ fn sandwich<'py>(
 /// new `(len(A_cols), len(B_cols))` array of the dtype of `A`, for `A` in
 /// CSR format and `B` a dense array of the same dtype in any layout.
 ///
-/// `None` selects all rows or columns. `B_center` is an optional vector with
-/// one entry per column of `B` (`None` means no centering).
+/// `None` selects all rows or columns; the columns may be listed in any
+/// order and more than once. `B_center` is an optional vector with one entry
+/// per column of `B` (`None` means no centering).
 #[pyfunction]
 #[pyo3(signature = (A, B, d, rows = None, A_cols = None, B_cols = None, B_center = None))]
 #[allow(non_snake_case, clippy::too_many_arguments)]

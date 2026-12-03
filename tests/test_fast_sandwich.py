@@ -143,6 +143,32 @@ def test_sparse_dense_sandwich_center(order, dtype):
     _assert_close_to(out, A_dense.T @ (d.astype(np.float64)[rows, None] * Bc), dtype)
 
 
+@pytest.mark.parametrize(
+    "cols",
+    [[5, 1, 3], [7, 6, 5, 4, 3, 2, 1, 0], [3, 1, 3], [2, 2], [0, 4, 6]],
+    ids=["unsorted", "reversed", "repeated", "only_repeated", "sorted"],
+)
+def test_sparse_sandwiches_take_columns_in_any_order(cols):
+    rng = np.random.default_rng(3)
+    X = sp.sparse.random(60, 8, density=0.4, format="csc", random_state=4)
+    A = SparseMatrix(X)
+    d = rng.uniform(size=60)
+    B = rng.normal(size=(60, 5))
+    rows = np.arange(0, 60, 2, dtype=np.int32)
+    cols = np.array(cols, dtype=np.int32)
+    X_sub = X.toarray()[rows][:, cols]
+
+    expected = (X_sub.T * d[rows]) @ X_sub
+    np.testing.assert_allclose(A.sandwich(d, rows, cols), expected)
+    np.testing.assert_allclose(
+        A.sandwich(d, rows, cols), DenseMatrix(X.toarray()).sandwich(d, rows, cols)
+    )
+
+    B_cols = cols % B.shape[1]
+    out = A.sandwich_dense(B, d, rows, cols, B_cols)
+    np.testing.assert_allclose(out, (X_sub.T * d[rows]) @ B[rows][:, B_cols])
+
+
 @pytest.mark.parametrize("order", ["C", "F"])
 @pytest.mark.parametrize("dtype", [np.float64, np.float32])
 @pytest.mark.parametrize(

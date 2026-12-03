@@ -151,17 +151,14 @@ impl<I: Index, F: Float> Compressed<'_, I, F> {
 
 /// `A[rows, cols].T @ diag(d[rows]) @ A[rows, cols]`, a square matrix with a
 /// row per selected column, for `a` the CSC and `at` the CSR representation
-/// of the same matrix `A`. `d` has an entry per row of `A`. An index outside
-/// `A`, or a malformed `a` or `at`, is an error.
+/// of the same matrix `A` (its indices sorted within each row, as scipy's
+/// `tocsr` leaves them). `d` has an entry per row of `A`. The columns may be
+/// listed in any order and more than once. An index outside `A`, or a
+/// malformed `a` or `at`, is an error.
 ///
-/// For every selected column `j` (a row of the result) the entries `A[k, j]`
-/// of that column are walked, and for every selected row `k` the entries
-/// `A[k, i]` of that row with `i <= j` (the CSR indices are sorted) are
-/// accumulated into `out[j, i]`: the lower triangle, which is then mirrored.
-/// The rows of the result are independent, so they are computed in
-/// parallel. The rows are looked up in a mask and the columns in a map from
-/// a column to its position in `cols` (or `NONE`), whether or not the axis
-/// is restricted.
+/// The work is done for columns in increasing order ([`lower_sandwich`]).
+/// For any other list the sandwich of its distinct columns in increasing
+/// order is computed and the result picked out of it entry by entry.
 pub fn sandwich<I: Index, F: Float>(
     a: Compressed<'_, I, F>,
     at: Compressed<'_, I, F>,
@@ -182,12 +179,58 @@ pub fn sandwich<I: Index, F: Float>(
     rows.check(n, "row")?;
     cols.check(n_cols, "column")?;
     let m = cols.len();
-    let mut result = Array2::from_elem((m, m), F::default());
     if m == 0 || rows.len() == 0 {
-        return Ok(result);
+        return Ok(Array2::from_elem((m, m), F::default()));
     }
     a.check_stored()?;
     at.check_stored()?;
+    let Indices::Listed(listed) = cols else {
+        return Ok(lower_sandwich(a, at, d, rows, cols));
+    };
+    if listed.is_sorted_by(|p, q| p < q) {
+        return Ok(lower_sandwich(a, at, d, rows, cols));
+    }
+    let mut distinct = listed.to_vec();
+    distinct.sort_unstable();
+    distinct.dedup();
+    let inner = lower_sandwich(a, at, d, rows, Indices::Listed(&distinct));
+    let rank: Vec<usize> = listed
+        .iter()
+        .map(|c| distinct.binary_search(c).expect("a listed column"))
+        .collect();
+    let mut result = Array2::from_elem((m, m), F::default());
+    let out = result.as_slice_mut().expect("standard layout");
+    out.par_chunks_mut(m).zip(&rank).for_each(|(out_row, &rp)| {
+        let inner_row = inner.row(rp);
+        for (o, &rq) in out_row.iter_mut().zip(&rank) {
+            *o = inner_row[rq];
+        }
+    });
+    Ok(result)
+}
+
+/// The work of [`sandwich`], for `cols` in strictly increasing order and
+/// everything checked.
+///
+/// For every selected column `j` (a row of the result) the entries `A[k, j]`
+/// of that column are walked, and for every selected row `k` the entries
+/// `A[k, i]` of that row with `i <= j` (the CSR indices are sorted) are
+/// accumulated into `out[j, i]`: the lower triangle, since with increasing
+/// `cols` the position of `i` is at most that of `j`. It is then mirrored.
+/// The rows of the result are independent, so they are computed in
+/// parallel. The rows are looked up in a mask and the columns in a map from
+/// a column to its position in `cols` (or `NONE`), whether or not the axis
+/// is restricted.
+fn lower_sandwich<I: Index, F: Float>(
+    a: Compressed<'_, I, F>,
+    at: Compressed<'_, I, F>,
+    d: &[F],
+    rows: Indices<'_>,
+    cols: Indices<'_>,
+) -> Array2<F> {
+    let (n, n_cols) = (a.n_minor, a.n_major);
+    let m = cols.len();
+    let mut result = Array2::from_elem((m, m), F::default());
     let row_included = rows.mask(n);
     let col_map = position_map(cols, n_cols);
     let out = result.as_slice_mut().expect("standard layout");
@@ -197,8 +240,8 @@ pub fn sandwich<I: Index, F: Float>(
         for (&k, &a_val) in a_rows.iter().zip(a_vals) {
             let k = k.as_usize();
             // SAFETY: `k` is a checked row index of the matrix, and
-            // `row_included` and `d` have an entry per row (built and
-            // asserted above).
+            // `row_included` (built above) and `d` (asserted by `sandwich`)
+            // have an entry per row.
             if !unsafe { *row_included.get_unchecked(k) } {
                 continue;
             }
@@ -222,7 +265,7 @@ pub fn sandwich<I: Index, F: Float>(
         }
     });
     mirror_lower_triangle(ArrayViewMut2::from_shape((m, m), out).expect("square"));
-    Ok(result)
+    result
 }
 
 // ---------------------------------------------------------------------------
@@ -324,11 +367,14 @@ impl<I: Index, F: SimdFloat> WithSimd for CsrDenseBlock<'_, I, F> {
 /// `A[rows, a_cols].T @ diag(d[rows]) @ (B - center)[rows, b_cols]`, a
 /// `len(a_cols) x len(b_cols)` matrix, for `a` in CSR format and `b` any
 /// strided view with an optional center. `b` and `d` have an entry per row
-/// of `A`. An index outside `A` or `B`, or a malformed `a`, is an error.
+/// of `A`. The columns of either may be listed in any order and more than
+/// once. An index outside `A` or `B`, or a malformed `a`, is an error.
 ///
 /// The algorithm is described in the module documentation. The columns of
 /// `a` are looked up in a map from a column to its position in `a_cols` (or
-/// `NONE`), whether or not they are restricted.
+/// `NONE`), whether or not they are restricted; a column listed more than
+/// once gets its row of the result at its last position, which is then
+/// copied to the others.
 pub fn sandwich_dense<I: Index, F: SimdFloat>(
     a: Compressed<'_, I, F>,
     b: Centered<'_, F>,
@@ -393,6 +439,14 @@ pub fn sandwich_dense<I: Index, F: SimdFloat>(
             }
         }
     });
+    if let Indices::Listed(listed) = a_cols {
+        for (p, &col) in listed.iter().enumerate() {
+            let last = acol_map[col.as_usize()] as usize;
+            if last != p {
+                out.copy_within(last * out_stride..(last + 1) * out_stride, p * out_stride);
+            }
+        }
+    }
     Ok(result)
 }
 
@@ -810,6 +864,67 @@ mod tests {
             let csc32 = (sp.csc.0.clone(), as_i32(&sp.csc.1), as_i32(&sp.csc.2));
             run_all::<i64>(&mut rng, &sp, n, m, &sp.csr, &sp.csc);
             run_all::<i32>(&mut rng, &sp, n, m, &csr32, &csc32);
+        }
+    }
+
+    #[test]
+    fn sandwiches_take_columns_in_any_order_and_repeated() {
+        let mut rng = Rng::new(5);
+        let (n, m, r) = (200, 12, 6);
+        let sp = random_sparse(&mut rng, n, m, 0.3);
+        let (a, at) = (compressed(&sp.csc, n), compressed(&sp.csr, m));
+        let d = rng.values(n, 1.0);
+        let b = Array2::from_shape_vec((n, r), rng.values(n * r, 0.0)).unwrap();
+        let b = Centered {
+            x: b.view(),
+            center: None,
+        };
+        let rows: Vec<i32> = rng.subset(n);
+        let row_sel = Indices::Listed(&rows);
+        let dot = |i: usize, j: usize, other: &dyn Fn(usize, usize) -> f64| -> f64 {
+            rows.iter()
+                .map(|&k| {
+                    let k = k as usize;
+                    d[k] * sp.dense[[k, i]] * other(k, j)
+                })
+                .sum()
+        };
+        let col_lists: [&[i32]; 4] = [
+            &[11, 3, 7, 0],
+            &[4, 9, 4, 2, 9, 9],
+            &[5, 5],
+            &[11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0],
+        ];
+        for cols in col_lists {
+            let mc = cols.len();
+            let mut expected = vec![0.0; mc * mc];
+            for (p, &i) in cols.iter().enumerate() {
+                for (q, &j) in cols.iter().enumerate() {
+                    expected[p * mc + q] = dot(i as usize, j as usize, &|k, j| sp.dense[[k, j]]);
+                }
+            }
+            for threads in THREADS {
+                let out = with_threads(threads, || {
+                    sandwich(a, at, &d, row_sel, Indices::Listed(cols)).unwrap()
+                });
+                let out = out.into_raw_vec_and_offset().0;
+                assert_close(&out, &expected, 1e-12, &format!("sandwich {cols:?}"));
+            }
+            let b_cols: Vec<i32> = cols.iter().map(|&c| c % r as i32).collect();
+            let mut expected = vec![0.0; mc * mc];
+            for (p, &i) in cols.iter().enumerate() {
+                for (q, &j) in b_cols.iter().enumerate() {
+                    expected[p * mc + q] = dot(i as usize, j as usize, &|k, j| b.x[[k, j]]);
+                }
+            }
+            for threads in THREADS {
+                let out = with_threads(threads, || {
+                    let (a_sel, b_sel) = (Indices::Listed(cols), Indices::Listed(&b_cols));
+                    sandwich_dense(at, b, &d, row_sel, a_sel, b_sel).unwrap()
+                });
+                let out = out.into_raw_vec_and_offset().0;
+                assert_close(&out, &expected, 1e-12, &format!("sandwich_dense {cols:?}"));
+            }
         }
     }
 
