@@ -5,12 +5,15 @@
 //! of squares used for standardisation.
 //!
 //! The sparse matrices are [`Compressed`]: the `data`, `indices` and
-//! `indptr` arrays of scipy's CSR/CSC formats, with the structure of
-//! `indptr` checked once ([`Compressed::check`]). The sandwich kernels have
-//! their index arrays validated up front by the caller (a vectorised pass,
-//! negligible next to their quadratic work) and index without checks in
-//! their inner loops. The matrix-vector products are a single pass over the
-//! nonzeros themselves, where every form of separate validation pass
+//! `indptr` arrays of scipy's CSR/CSC formats. Every kernel validates what
+//! it reads: the O(1) part of the structure ([`Compressed::check`]), the row
+//! and column selections ([`Indices`]) and the stored indices. A malformed
+//! matrix is reported like any other index outside its axis, as an
+//! [`IndexError`] naming `indptr` or the `stored` indices. The sandwich
+//! kernels check `indptr` and the stored indices up front (a vectorised
+//! pass, negligible next to their quadratic work) and index without checks
+//! in their inner loops. The matrix-vector products are a single pass over
+//! the nonzeros themselves, where every form of separate validation pass
 //! measured slower than the bounds check of the gather it would remove, so
 //! they check inside the loop.
 //!
@@ -32,13 +35,13 @@
 use std::borrow::Cow;
 use std::ops::Range;
 
-use ndarray::ArrayViewMut2;
+use ndarray::{Array2, ArrayViewMut2};
 use pulp::{Arch, Simd, WithSimd};
 use rayon::prelude::*;
 
 use super::{
-    axpy, mirror_lower_triangle, partial_sums, Blocks, Centered, Float, Index, IndexError,
-    SimdFloat,
+    axpy, check_indices, mirror_lower_triangle, partial_sums, Blocks, Centered, Float, Index,
+    IndexError, Indices, SimdFloat,
 };
 
 /// Rows per block of `csr_dense_sandwich`.
@@ -54,32 +57,26 @@ pub const JBLOCK: usize = 128;
 const TASK_NNZ: usize = 1 << 14;
 
 /// "Not selected" marker in the column maps.
-pub const NONE: u32 = u32::MAX;
+const NONE: u32 = u32::MAX;
 
 // ---------------------------------------------------------------------------
 // Sparse matrix access
 // ---------------------------------------------------------------------------
 
 /// A compressed sparse matrix: `indptr[p]..indptr[p + 1]` are the entries
-/// of the compressed row (CSR) or column (CSC) `p`, with `indices` their
-/// column (CSR) or row (CSC) and `data` their value. `shape` is the shape of
-/// the matrix as `(n_rows, n_cols)`.
+/// of the compressed row (CSR) or column (CSC) `p` of the `n_major`, with
+/// `indices` their column (CSR) or row (CSC) out of `n_minor` and `data`
+/// their value. The arrays are as Python passed them: each kernel checks
+/// the structure ([`Self::check`]) before it reads it.
 #[derive(Clone, Copy)]
 pub struct Compressed<'a, I, F> {
     pub data: &'a [F],
     pub indices: &'a [I],
     pub indptr: &'a [I],
-    pub shape: (usize, usize),
-}
-
-/// Why a compressed matrix is malformed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FormatError {
-    /// `indptr` does not have `n_major + 1` entries.
-    IndptrLength { expected: usize },
-    /// `indptr` is not non-decreasing from zero, or its last entry exceeds
-    /// the length of `data` or `indices`.
-    IndptrEntries,
+    /// The number of compressed rows (CSR) or columns (CSC).
+    pub n_major: usize,
+    /// The length of the other axis, which the stored indices index.
+    pub n_minor: usize,
 }
 
 impl<I: Index, F: Float> Compressed<'_, I, F> {
@@ -90,22 +87,21 @@ impl<I: Index, F: Float> Compressed<'_, I, F> {
     /// sandwich kernels) or to [`Self::entries_checked`] (row by row, for
     /// the single-pass kernels, where the separate pass measured 1.5x
     /// slower at 12 threads on rows with three nonzeros).
-    pub fn check(&self, n_major: usize) -> Result<(), FormatError> {
-        if self.indptr.len() != n_major + 1 {
-            return Err(FormatError::IndptrLength {
-                expected: n_major + 1,
-            });
+    pub fn check(&self) -> Result<(), IndexError> {
+        if self.indptr.len() != self.n_major + 1 {
+            return Err(IndexError::new("indptr", self.indptr.len()));
         }
         let nnz = self.nnz();
-        if self.indptr[0] < I::default() || nnz > self.indices.len() || nnz > self.data.len() {
-            return Err(FormatError::IndptrEntries);
+        let len = self.indices.len().min(self.data.len());
+        if self.indptr[0] < I::default() || nnz > len {
+            return Err(IndexError::new("indptr", len));
         }
         Ok(())
     }
 
     /// Checks (in parallel) that `indptr` is non-decreasing, so that
     /// [`Self::entries`] cannot fail afterwards.
-    pub fn check_monotone(&self) -> Result<(), FormatError> {
+    pub fn check_monotone(&self) -> Result<(), IndexError> {
         let indptr = self.indptr;
         let monotone = (1..indptr.len())
             .into_par_iter()
@@ -114,13 +110,13 @@ impl<I: Index, F: Float> Compressed<'_, I, F> {
         if monotone {
             Ok(())
         } else {
-            Err(FormatError::IndptrEntries)
+            Err(IndexError::new("indptr", self.nnz()))
         }
     }
 
-    /// The stored indices (the first `nnz()` entries of the `indices` array).
-    pub fn indices(&self) -> &[I] {
-        &self.indices[..self.nnz()]
+    /// Checks that the stored indices are entries of the minor axis.
+    pub fn check_stored(&self) -> Result<(), IndexError> {
+        check_indices(&self.indices[..self.nnz()], self.n_minor, "stored")
     }
 
     /// The indices and values of compressed row or column `p`, for a matrix
@@ -146,34 +142,43 @@ impl<I: Index, F: Float> Compressed<'_, I, F> {
         self.indptr[self.indptr.len() - 1].as_usize()
     }
 
-    /// Number of compressed rows (CSR) or columns (CSC).
-    pub fn n_major(&self) -> usize {
-        self.indptr.len() - 1
-    }
-
     /// Rows (or columns) per parallel task: about [`TASK_NNZ`] nonzeros.
     fn task_len(&self) -> usize {
-        let n_major = self.n_major();
+        let n_major = self.n_major;
         (TASK_NNZ * n_major / self.nnz().max(1)).clamp(1, n_major.max(1))
     }
 }
 
-/// Map from an index to its position in `idx` (`NONE` if absent); `idx` has
-/// been checked against `len`.
-pub fn position_map<I: Index>(idx: &[I], len: usize) -> Vec<u32> {
+/// Map from an index of an axis of `len` entries to its position in `sel`
+/// (`NONE` if absent); `sel` has been checked against `len`.
+fn position_map(sel: Indices<'_>, len: usize) -> Vec<u32> {
     let mut map = vec![NONE; len];
-    for (p, &i) in idx.iter().enumerate() {
-        map[i.as_usize()] = p as u32;
+    match sel {
+        Indices::Range { start, end } => {
+            for (p, i) in (start..end).enumerate() {
+                map[i] = p as u32;
+            }
+        }
+        Indices::Listed(idx) => {
+            for (p, &i) in idx.iter().enumerate() {
+                map[i.as_usize()] = p as u32;
+            }
+        }
     }
     map
 }
 
-/// Indicator of the entries listed in `idx` out of `len`; `idx` has been
-/// checked against `len`.
-pub fn included_mask<I: Index>(idx: &[I], len: usize) -> Vec<bool> {
+/// Indicator of the entries of `sel` out of `len`; `sel` has been checked
+/// against `len`.
+pub fn included_mask(sel: Indices<'_>, len: usize) -> Vec<bool> {
     let mut mask = vec![false; len];
-    for &i in idx {
-        mask[i.as_usize()] = true;
+    match sel {
+        Indices::Range { start, end } => mask[start..end].fill(true),
+        Indices::Listed(idx) => {
+            for &i in idx {
+                mask[i.as_usize()] = true;
+            }
+        }
     }
     mask
 }
@@ -182,36 +187,57 @@ pub fn included_mask<I: Index>(idx: &[I], len: usize) -> Vec<bool> {
 // sparse_sandwich: A.T @ diag(d) @ A
 // ---------------------------------------------------------------------------
 
-/// `out[cols, cols] = A[rows, cols].T @ diag(d[rows]) @ A[rows, cols]` for
-/// `a` the CSC and `at` the CSR representation of the same matrix. `out` is
-/// `len(cols)` square, row-major and zeroed. The indices of `a` have been
-/// checked against the rows and those of `at` against the columns of the
-/// matrix, `row_included` and `d` have one entry per row and `col_map` maps
-/// each column to its position in `cols` (or `NONE`).
+/// `A[rows, cols].T @ diag(d[rows]) @ A[rows, cols]`, a square matrix with a
+/// row per selected column, for `a` the CSC and `at` the CSR representation
+/// of the same matrix `A`. `d` has an entry per row of `A`. An index outside
+/// `A`, or a malformed `a` or `at`, is an error.
 ///
-/// For every selected column `j` (a row of `out`) the entries `A[k, j]` of
-/// that column are walked, and for every selected row `k` the entries
+/// For every selected column `j` (a row of the result) the entries `A[k, j]`
+/// of that column are walked, and for every selected row `k` the entries
 /// `A[k, i]` of that row with `i <= j` (the CSR indices are sorted) are
 /// accumulated into `out[j, i]`: the lower triangle, which is then mirrored.
-/// The rows of `out` are independent, so they are computed in parallel.
+/// The rows of the result are independent, so they are computed in
+/// parallel. The rows are looked up in a mask and the columns in a map from
+/// a column to its position in `cols` (or `NONE`), built for all rows or
+/// columns as for a list of them.
 pub fn sandwich<I: Index, F: Float>(
     a: Compressed<'_, I, F>,
     at: Compressed<'_, I, F>,
     d: &[F],
-    row_included: &[bool],
-    cols: &[I],
-    col_map: &[u32],
-    out: &mut [F],
-) {
+    rows: Indices<'_>,
+    cols: Indices<'_>,
+) -> Result<Array2<F>, IndexError> {
+    let (n, n_cols) = (a.n_minor, a.n_major);
+    assert!(
+        at.n_major == n && at.n_minor == n_cols,
+        "a and at have one shape"
+    );
+    assert_eq!(d.len(), n, "d has an entry per row of A");
+    a.check()?;
+    at.check()?;
+    a.check_monotone()?;
+    at.check_monotone()?;
+    rows.check(n, "row")?;
+    cols.check(n_cols, "column")?;
     let m = cols.len();
-    assert!(row_included.len() == a.shape.0 && d.len() >= a.shape.0 && col_map.len() == a.shape.1);
+    let mut result = Array2::from_elem((m, m), F::default());
+    if m == 0 || rows.len() == 0 {
+        return Ok(result);
+    }
+    a.check_stored()?;
+    at.check_stored()?;
+    let row_included = included_mask(rows, n);
+    let col_map = position_map(cols, n_cols);
+    let cols = cols.as_slice();
+    let out = result.as_slice_mut().expect("standard layout");
     out.par_chunks_mut(m).enumerate().for_each(|(cj, out_row)| {
         let j = cols[cj].as_usize();
         let (a_rows, a_vals) = a.entries(j);
         for (&k, &a_val) in a_rows.iter().zip(a_vals) {
             let k = k.as_usize();
             // SAFETY: `k` is a checked row index of the matrix, and
-            // `row_included` and `d` have an entry per row (asserted above).
+            // `row_included` and `d` have an entry per row (built and
+            // asserted above).
             if !unsafe { *row_included.get_unchecked(k) } {
                 continue;
             }
@@ -223,7 +249,7 @@ pub fn sandwich<I: Index, F: Float>(
                     break;
                 }
                 // SAFETY: `i` is a checked column index and `col_map` has an
-                // entry per column (asserted above).
+                // entry per column (built above).
                 let ci = unsafe { *col_map.get_unchecked(i) };
                 if ci == NONE {
                     continue;
@@ -235,6 +261,7 @@ pub fn sandwich<I: Index, F: Float>(
         }
     });
     mirror_lower_triangle(ArrayViewMut2::from_shape((m, m), out).expect("square"));
+    Ok(result)
 }
 
 // ---------------------------------------------------------------------------
@@ -277,7 +304,7 @@ unsafe fn pack_rows<I: Index, F: Float>(
 /// of the d-scaled, centered dense block.
 struct CsrDenseBlock<'a, I, F> {
     a: Compressed<'a, I, F>,
-    rows: &'a [I],
+    rows: &'a [i32],
     acol_map: &'a [u32],
     r: &'a [F],
     outtemp: &'a mut [F],
@@ -315,21 +342,39 @@ impl<I: Index, F: SimdFloat> WithSimd for CsrDenseBlock<'_, I, F> {
     }
 }
 
-/// `out[A_cols, B_cols] = A[rows, A_cols].T @ diag(d[rows]) @ (B - center)[rows, B_cols]`
-/// for `a` in CSR format and `b` any strided view with an optional center.
-/// `out` is `len(A_cols) x len(B_cols)`, row-major and zeroed; `rows` has
-/// been checked against the rows of `a`, `b` and `d`, `b_cols` against the
-/// columns of `b`, and the indices of `a` against `acol_map`.
-#[allow(clippy::too_many_arguments)]
+/// `A[rows, a_cols].T @ diag(d[rows]) @ (B - center)[rows, b_cols]`, a
+/// `len(a_cols) x len(b_cols)` matrix, for `a` in CSR format and `b` any
+/// strided view with an optional center. `b` and `d` have an entry per row
+/// of `A`. An index outside `A` or `B`, or a malformed `a`, is an error.
+///
+/// The rows and the columns of `b` are walked as lists and the columns of
+/// `a` looked up in a map from a column to its position in `a_cols` (or
+/// `NONE`), built for all rows or columns as for a list of them.
 pub fn csr_dense_sandwich<I: Index, F: SimdFloat>(
     a: Compressed<'_, I, F>,
     b: Centered<'_, F>,
     d: &[F],
-    rows: &[I],
-    acol_map: &[u32],
-    b_cols: &[I],
-    out: &mut [F],
-) {
+    rows: Indices<'_>,
+    a_cols: Indices<'_>,
+    b_cols: Indices<'_>,
+) -> Result<Array2<F>, IndexError> {
+    let n = a.n_major;
+    assert_eq!(b.nrows(), n, "b has an entry per row of A");
+    assert_eq!(d.len(), n, "d has an entry per row of A");
+    a.check()?;
+    a.check_monotone()?;
+    rows.check(n, "row")?;
+    a_cols.check(a.n_minor, "A column")?;
+    b_cols.check(b.ncols(), "B column")?;
+    let mut result = Array2::from_elem((a_cols.len(), b_cols.len()), F::default());
+    if rows.len() == 0 || a_cols.len() == 0 || b_cols.len() == 0 || a.nnz() == 0 {
+        return Ok(result);
+    }
+    a.check_stored()?;
+    let acol_map = position_map(a_cols, a.n_minor);
+    let (rows, b_cols) = (rows.as_slice(), b_cols.as_slice());
+    let (rows, acol_map, b_cols) = (&rows[..], &acol_map[..], &b_cols[..]);
+    let out = result.as_slice_mut().expect("standard layout");
     // the per-thread partial results have the layout of out
     let out_stride = b_cols.len();
     let arch = Arch::new();
@@ -353,9 +398,9 @@ pub fn csr_dense_sandwich<I: Index, F: SimdFloat>(
                 // F-ordered b this reads one element of each of the block's
                 // columns per row, which the cache handles better than
                 // packing column by column did).
-                // SAFETY: `rows` was checked against the rows of `b` and `d`,
-                // `b_cols` against its columns, by the caller, and `mu` has
-                // an entry per column of `b`.
+                // SAFETY: `rows` was checked against the rows of `a`, which
+                // `b` and `d` have, `b_cols` against the columns of `b`, and
+                // `mu` has an entry per column of `b`.
                 unsafe {
                     pack_rows(
                         b,
@@ -380,6 +425,7 @@ pub fn csr_dense_sandwich<I: Index, F: SimdFloat>(
             }
         }
     });
+    Ok(result)
 }
 
 // ---------------------------------------------------------------------------
@@ -392,15 +438,16 @@ pub fn csr_dense_sandwich<I: Index, F: SimdFloat>(
 /// (in order) and all entries take part and `major` and `included` are
 /// unused, so that the unrestricted products compile to the plain loop.
 /// `major` has been checked against the compressed dimension; the stored
-/// indices are checked against `v` (and `included`) in the loop, and the
-/// structure of `indptr` row by row.
+/// indices are checked against `v` (and `included`) in the loop, the O(1)
+/// structure of `x` up front and the order of `indptr` row by row.
 pub fn matvec<I: Index, F: Float, const RESTRICTED: bool>(
     x: Compressed<'_, I, F>,
     v: &[F],
-    major: &[I],
+    major: &[i32],
     included: &[bool],
     out: &mut [F],
 ) -> Result<(), IndexError> {
+    x.check()?;
     // `v` and `included` sliced to one length, so that the bounds check of
     // `v.get` covers `included` too; `included` is unused (and left empty)
     // without `RESTRICTED`.
@@ -440,12 +487,14 @@ pub fn matvec<I: Index, F: Float, const RESTRICTED: bool>(
 
 /// `out[j] = sum_k weights[indices[k]] * data[k]**2` over the entries `k`
 /// of column `j` of the CSC matrix `x`; `out` has one entry per column. The
-/// stored indices are checked against `weights` in the loop.
+/// O(1) structure of `x` is checked up front, the stored indices against
+/// `weights` and the order of `indptr` in the loop.
 pub fn transpose_square_dot_weights<I: Index, F: Float>(
     x: Compressed<'_, I, F>,
     weights: &[F],
     out: &mut [F],
 ) -> Result<(), IndexError> {
+    x.check()?;
     let row = IndexError::new("stored", weights.len());
     let indptr = IndexError::new("indptr", x.nnz());
     let task_len = x.task_len();
@@ -474,7 +523,6 @@ mod tests {
 
     use ndarray::Array2;
 
-    use super::super::check_indices;
     use super::super::testing::{assert_close, with_threads, Rng, THREADS};
     use super::*;
 
@@ -518,22 +566,26 @@ mod tests {
         v.iter().map(|&x| x as i32).collect()
     }
 
-    fn compressed<'a, I: Index>(
-        arrays: &'a (Vec<f64>, Vec<I>, Vec<I>),
-        shape: (usize, usize),
-    ) -> Compressed<'a, I, f64> {
-        let c = Compressed {
+    fn compressed<I: Index>(
+        arrays: &(Vec<f64>, Vec<I>, Vec<I>),
+        n_minor: usize,
+    ) -> Compressed<'_, I, f64> {
+        Compressed {
             data: &arrays.0,
             indices: &arrays.1,
             indptr: &arrays.2,
-            shape,
-        };
-        c.check(arrays.2.len() - 1).unwrap();
-        c.check_monotone().unwrap();
-        c
+            n_major: arrays.2.len() - 1,
+            n_minor,
+        }
     }
 
-    fn run_all<I: Index + From<i32>>(
+    /// The selection a list stands for: `None` (all) if it is the whole
+    /// axis, which the lists of these tests are in order.
+    fn selection(idx: &[i32], len: usize) -> Option<&[i32]> {
+        (idx.len() != len).then_some(idx)
+    }
+
+    fn run_all<I: Index>(
         rng: &mut Rng,
         sp: &Sparse,
         n: usize,
@@ -541,8 +593,8 @@ mod tests {
         csr: &(Vec<f64>, Vec<I>, Vec<I>),
         csc: &(Vec<f64>, Vec<I>, Vec<I>),
     ) {
-        let a = compressed(csc, (n, m));
-        let at = compressed(csr, (n, m));
+        let a = compressed(csc, n);
+        let at = compressed(csr, m);
         let d = rng.values(n, 1.0);
         let r = 7;
         let b_data = Array2::from_shape_vec((n, r), rng.values(n * r, 4.0)).unwrap();
@@ -550,22 +602,21 @@ mod tests {
         let center: Vec<f64> = (0..r).map(|j| b_data.column(j).mean().unwrap()).collect();
         let v_rows = rng.values(n, 0.0);
         let v_cols = rng.values(m, 0.0);
-        let all_rows: Vec<I> = (0..n as i32).map(I::from).collect();
-        let all_cols: Vec<I> = (0..m as i32).map(I::from).collect();
-        let sub_rows: Vec<I> = rng.subset(n).into_iter().map(I::from).collect();
-        let sub_cols: Vec<I> = rng.subset(m).into_iter().map(I::from).collect();
-        let all_b: Vec<I> = (0..r as i32).map(I::from).collect();
-        let sub_b: Vec<I> = rng.subset(r).into_iter().map(I::from).collect();
+        let all_rows: Vec<i32> = (0..n as i32).collect();
+        let all_cols: Vec<i32> = (0..m as i32).collect();
+        let sub_rows = rng.subset(n);
+        let sub_cols = rng.subset(m);
+        let all_b: Vec<i32> = (0..r as i32).collect();
+        let sub_b = rng.subset(r);
         let dense = &sp.dense;
 
         for (rows, cols, b_cols) in [
             (&all_rows, &all_cols, &all_b),
             (&sub_rows, &sub_cols, &sub_b),
         ] {
-            check_indices(rows, n, "row").unwrap();
-            check_indices(cols, m, "column").unwrap();
-            let row_included = included_mask(rows, n);
-            let col_map = position_map(cols, m);
+            let row_sel = Indices::unordered(selection(rows, n), n);
+            let col_sel = Indices::ordered(selection(cols, m), m);
+            let b_sel = Indices::ordered(selection(b_cols, r), r);
             // reference sandwich
             let mc = cols.len();
             let mut expected = vec![0.0; mc * mc];
@@ -580,14 +631,12 @@ mod tests {
                         .sum();
                 }
             }
-            let acol_map = position_map(cols, m);
             for threads in THREADS {
                 let mut first = None;
                 for _ in 0..2 {
-                    let mut out = vec![0.0; mc * mc];
-                    with_threads(threads, || {
-                        sandwich(a, at, &d, &row_included, cols, &col_map, &mut out)
-                    });
+                    let out =
+                        with_threads(threads, || sandwich(a, at, &d, row_sel, col_sel).unwrap());
+                    let out = out.into_raw_vec_and_offset().0;
                     assert_close(&out, &expected, 1e-12, "sparse_sandwich");
                     match &first {
                         None => first = Some(out),
@@ -620,10 +669,10 @@ mod tests {
                     for threads in THREADS {
                         let mut first = None;
                         for _ in 0..2 {
-                            let mut out = vec![0.0; mc * nbc];
-                            with_threads(threads, || {
-                                csr_dense_sandwich(at, bop, &d, rows, &acol_map, b_cols, &mut out)
+                            let out = with_threads(threads, || {
+                                csr_dense_sandwich(at, bop, &d, row_sel, col_sel, b_sel).unwrap()
                             });
+                            let out = out.into_raw_vec_and_offset().0;
                             assert_close(
                                 &out,
                                 &expected,
@@ -639,7 +688,8 @@ mod tests {
                 }
             }
             // matvecs
-            let col_included = included_mask(cols, m);
+            let row_included = included_mask(Indices::Listed(rows), n);
+            let col_included = included_mask(Indices::Listed(cols), m);
             let exp_csr: Vec<f64> = rows
                 .iter()
                 .map(|&i| {
@@ -722,34 +772,73 @@ mod tests {
 
     #[test]
     fn malformed_structure_and_bad_indices_are_errors() {
+        // diag(1, 2), which reads the same in CSR and CSC
         let data = [1.0, 2.0];
-        let indices = [0i32, 5];
-        let indptr = [0i32, 1, 2];
-        let x = Compressed {
+        let good = Compressed {
             data: &data,
-            indices: &indices,
-            indptr: &indptr,
-            shape: (2, 2),
+            indices: &[0i32, 1],
+            indptr: &[0i32, 1, 2],
+            n_major: 2,
+            n_minor: 2,
         };
-        assert_eq!(x.check(3), Err(FormatError::IndptrLength { expected: 4 }));
-        assert!(x.check(2).is_ok());
-        assert!(x.check_monotone().is_ok());
-        let bad = [0i32, 2, 1];
-        let y = Compressed {
-            data: &data,
-            indices: &indices,
-            indptr: &bad,
-            shape: (2, 2),
+        let err = |what, len| Err(IndexError::new(what, len));
+        let too_long = Compressed { n_major: 3, ..good };
+        let beyond = Compressed {
+            indptr: &[0, 1, 3],
+            ..good
         };
-        assert!(y.check(2).is_ok());
-        assert_eq!(y.check_monotone(), Err(FormatError::IndptrEntries));
+        let negative = Compressed {
+            indptr: &[-1, 1, 2],
+            ..good
+        };
+        let decreasing = Compressed {
+            indptr: &[0, 2, 1],
+            ..good
+        };
+        let stored = Compressed {
+            indices: &[0, 5],
+            ..good
+        };
+        assert_eq!(good.check(), Ok(()));
+        assert_eq!(too_long.check(), err("indptr", 3));
+        assert_eq!(beyond.check(), err("indptr", 2));
+        assert_eq!(negative.check(), err("indptr", 2));
+        assert_eq!(decreasing.check(), Ok(()));
+        assert_eq!(decreasing.check_monotone(), err("indptr", 1));
+        assert_eq!(stored.check_stored(), err("stored", 2));
+
+        let d = [1.0; 2];
+        let b = Array2::<f64>::ones((2, 1));
+        let b = Centered {
+            x: b.view(),
+            center: None,
+        };
+        let all = Indices::all(2);
+        let one = Indices::all(1);
         let mut out = [0.0; 2];
-        assert!(matvec::<i32, f64, false>(x, &[1.0, 1.0], &[], &[], &mut out).is_err());
-        assert!(transpose_square_dot_weights(x, &[1.0, 1.0], &mut out).is_err());
+        assert!(sandwich(good, good, &d, all, all).is_ok());
+        assert!(csr_dense_sandwich(good, b, &d, all, all, one).is_ok());
+        for bad in [too_long, beyond, negative, decreasing, stored] {
+            if bad.n_major == 2 {
+                assert!(sandwich(bad, good, &d, all, all).is_err());
+                assert!(sandwich(good, bad, &d, all, all).is_err());
+                assert!(csr_dense_sandwich(bad, b, &d, all, all, one).is_err());
+            }
+            let mut out = vec![0.0; bad.n_major];
+            assert!(matvec::<i32, f64, false>(bad, &d, &[], &[], &mut out).is_err());
+            assert!(transpose_square_dot_weights(bad, &d, &mut out).is_err());
+        }
         assert_eq!(
-            matvec::<i32, f64, false>(y, &[1.0; 6], &[], &[], &mut out),
-            Err(IndexError::new("indptr", 1))
+            matvec::<i32, f64, false>(decreasing, &d, &[], &[], &mut out),
+            err("indptr", 1)
         );
-        assert!(transpose_square_dot_weights(y, &[1.0; 6], &mut out).is_err());
+        assert_eq!(
+            sandwich(good, good, &d, Indices::Listed(&[2]), all).map(|_| ()),
+            err("row", 2)
+        );
+        assert_eq!(
+            csr_dense_sandwich(good, b, &d, all, all, Indices::Listed(&[1])).map(|_| ()),
+            err("B column", 1)
+        );
     }
 }

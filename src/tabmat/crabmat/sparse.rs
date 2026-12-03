@@ -5,21 +5,21 @@
 //! (or anything with `data`, `indices`, `indptr` and `shape` attributes).
 //! The floating point type (`float32` or `float64`) and the index type
 //! (`int32` or `int64`) of a call are those of the matrix, as with Cython's
-//! fused types; the vectors and index subsets passed alongside are
-//! converted to them if necessary ([`Arg`]), a dense `B` must match.
+//! fused types; a dense `B` and the vector a product is taken with (`d`)
+//! must match the floating point type, the other vectors are converted to
+//! it if necessary ([`Arg`]). Row and column selections are `int32` index
+//! arrays, `None` for all. The kernels check the structure of the matrices
+//! and every index.
 
-use numpy::ndarray::Array2;
 use numpy::{IntoPyArray, PyReadonlyArray1, PyReadonlyArray2, PyUntypedArrayMethods};
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 
 use crate::boundary::{
-    for_float, for_index, ro_slice, rw_array, vector, with_rw_slice, Arg, PyFloat,
+    exact_vector, for_float, for_index, ro_slice, rw_array, vector, with_rw_slice, Arg, PyFloat,
 };
-use crate::kernels::sparse::{
-    self as kernels, included_mask, position_map, Compressed, FormatError,
-};
-use crate::kernels::{check_indices, Centered, Float, Index};
+use crate::kernels::sparse::{self as kernels, Compressed};
+use crate::kernels::{check_indices, Centered, Index, Indices};
 
 /// The arrays of a scipy compressed sparse matrix, borrowed from Python.
 struct SparseArrays<'py, I: Index + numpy::Element, F: PyFloat> {
@@ -57,53 +57,44 @@ impl<'py, I: Index + numpy::Element, F: PyFloat> SparseArrays<'py, I, F> {
         })
     }
 
-    /// The matrix as slices (copies of them if they are strided), with its
-    /// structure checked for `n_major` compressed rows or columns.
-    fn view(&self, n_major: usize, what: &str) -> PyResult<Owned<'_, I, F>> {
-        let owned = Owned {
+    /// The arrays as slices (copies of them if they are strided).
+    fn slices(&self) -> Slices<'_, I, F> {
+        Slices {
             data: ro_slice(&self.data),
             indices: ro_slice(&self.indices),
             indptr: ro_slice(&self.indptr),
             shape: self.shape,
-        };
-        owned
-            .view(n_major)
-            .map_err(|e| format_error(e, what, owned.indptr.len()))?;
-        Ok(owned)
-    }
-}
-
-fn format_error(e: FormatError, what: &str, indptr_len: usize) -> PyErr {
-    match e {
-        FormatError::IndptrLength { expected } => PyValueError::new_err(format!(
-            "{what}.indptr has {indptr_len} entries, expected {expected}"
-        )),
-        FormatError::IndptrEntries => PyValueError::new_err(format!(
-            "{what}.indptr must be non-decreasing from 0, with data and indices holding its last entry's worth of values"
-        )),
+        }
     }
 }
 
 /// The (possibly copied) arrays behind a [`Compressed`] view.
-struct Owned<'a, I: Index, F: Clone> {
+struct Slices<'a, I: Index, F: Clone> {
     data: std::borrow::Cow<'a, [F]>,
     indices: std::borrow::Cow<'a, [I]>,
     indptr: std::borrow::Cow<'a, [I]>,
     shape: (usize, usize),
 }
 
-impl<I: Index, F: Float> Owned<'_, I, F> {
-    /// The [`Compressed`] view, checked for `n_major` compressed rows or
-    /// columns.
-    fn view(&self, n_major: usize) -> Result<Compressed<'_, I, F>, FormatError> {
-        let c = Compressed {
+impl<I: Index, F: PyFloat> Slices<'_, I, F> {
+    /// The matrix read as CSR: one compressed row per row.
+    fn csr(&self) -> Compressed<'_, I, F> {
+        self.compressed(self.shape.0, self.shape.1)
+    }
+
+    /// The matrix read as CSC: one compressed column per column.
+    fn csc(&self) -> Compressed<'_, I, F> {
+        self.compressed(self.shape.1, self.shape.0)
+    }
+
+    fn compressed(&self, n_major: usize, n_minor: usize) -> Compressed<'_, I, F> {
+        Compressed {
             data: &self.data,
             indices: &self.indices,
             indptr: &self.indptr,
-            shape: self.shape,
-        };
-        c.check(n_major)?;
-        Ok(c)
+            n_major,
+            n_minor,
+        }
     }
 }
 
@@ -124,49 +115,35 @@ fn data_of<'py>(obj: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
 
 /// `A[rows, cols].T @ diag(d[rows]) @ A[rows, cols]` as a new square array
 /// of the dtype of `A`, for `A` in CSC and `AT` in CSR format.
+///
+/// `rows=None` and `cols=None` select all rows and columns; an array that
+/// lists every row also counts as all rows, since the rows are summed over.
 #[pyfunction]
+#[pyo3(signature = (A, AT, d, rows = None, cols = None))]
 #[allow(non_snake_case)]
 fn sparse_sandwich<'py>(
     py: Python<'py>,
     A: &Bound<'py, PyAny>,
     AT: &Bound<'py, PyAny>,
     d: &Bound<'py, PyAny>,
-    rows: &Bound<'py, PyAny>,
-    cols: &Bound<'py, PyAny>,
+    rows: Option<Arg<'py, i32>>,
+    cols: Option<Arg<'py, i32>>,
 ) -> PyResult<Bound<'py, PyAny>> {
     for_float!(&data_of(A)?, "A.data", F => for_index!(&indices_of(A)?, "A.indices", I => {
-        let d = d.extract::<Arg<'py, F>>()?;
-        let rows = rows.extract::<Arg<'py, I>>()?;
-        let cols = cols.extract::<Arg<'py, I>>()?;
         let a = SparseArrays::<I, F>::extract(A, "A")?;
         let at = SparseArrays::<I, F>::extract(AT, "AT")?;
-        let (n, n_cols) = a.shape;
-        let a = a.view(n_cols, "A")?;
-        let at = at.view(n, "AT")?;
-        let (a, at) = (a.view(n_cols).expect("checked"), at.view(n).expect("checked"));
-        a.check_monotone().map_err(|e| format_error(e, "A", a.n_major() + 1))?;
-        at.check_monotone().map_err(|e| format_error(e, "AT", at.n_major() + 1))?;
-        let d = ro_slice(&d);
-        let rows = ro_slice(&rows);
-        let cols = ro_slice(&cols);
-        let m = cols.len();
-        let mut out = vec![F::default(); m * m];
-        if m > 0 && !rows.is_empty() {
-            if at.shape != a.shape {
-                return Err(PyValueError::new_err("A and AT must have the same shape"));
-            }
-            if d.len() < n {
-                return Err(PyValueError::new_err("d must have one entry per row of A"));
-            }
-            check_indices(a.indices(), n, "A.indices")?;
-            check_indices(at.indices(), n_cols, "AT.indices")?;
-            check_indices(&rows, n, "row")?;
-            check_indices(&cols, n_cols, "column")?;
-            let row_included = included_mask(&rows, n);
-            let col_map = position_map(&cols, n_cols);
-            py.detach(|| kernels::sandwich(a, at, &d, &row_included, &cols, &col_map, &mut out));
+        if at.shape != a.shape {
+            return Err(PyValueError::new_err("A and AT must have the same shape"));
         }
-        let out = Array2::from_shape_vec((m, m), out).expect("shape matches length");
+        let (n, m) = a.shape;
+        let d = exact_vector::<F>(d, n, "d")?;
+        let d = ro_slice(&d);
+        let (a, at) = (a.slices(), at.slices());
+        let rows = rows.as_ref().map(|r| ro_slice(r));
+        let cols = cols.as_ref().map(|c| ro_slice(c));
+        let rows = Indices::unordered(rows.as_deref(), n);
+        let cols = Indices::ordered(cols.as_deref(), m);
+        let out = py.detach(|| kernels::sandwich(a.csc(), at.csr(), &d, rows, cols))?;
         Ok(out.into_pyarray(py).into_any())
     }))
 }
@@ -174,58 +151,44 @@ fn sparse_sandwich<'py>(
 /// `A[rows, A_cols].T @ diag(d[rows]) @ (B - B_center)[rows, B_cols]` as a
 /// new `(len(A_cols), len(B_cols))` array of the dtype of `A`, for `A` in
 /// CSR format and `B` a dense array of the same dtype in any layout.
-/// `B_center` is an optional vector with one entry per column of `B`
-/// (`None` means no centering).
+///
+/// `None` selects all rows or columns. `B_center` is an optional vector with
+/// one entry per column of `B` (`None` means no centering).
 #[pyfunction]
-#[pyo3(signature = (A, B, d, rows, A_cols, B_cols, B_center = None))]
+#[pyo3(signature = (A, B, d, rows = None, A_cols = None, B_cols = None, B_center = None))]
 #[allow(non_snake_case, clippy::too_many_arguments)]
 fn csr_dense_sandwich<'py>(
     py: Python<'py>,
     A: &Bound<'py, PyAny>,
     B: &Bound<'py, PyAny>,
     d: &Bound<'py, PyAny>,
-    rows: &Bound<'py, PyAny>,
-    A_cols: &Bound<'py, PyAny>,
-    B_cols: &Bound<'py, PyAny>,
+    rows: Option<Arg<'py, i32>>,
+    A_cols: Option<Arg<'py, i32>>,
+    B_cols: Option<Arg<'py, i32>>,
     B_center: Option<&Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyAny>> {
     for_float!(&data_of(A)?, "A.data", F => for_index!(&indices_of(A)?, "A.indices", I => {
-        let d = d.extract::<Arg<'py, F>>()?;
-        let rows = rows.extract::<Arg<'py, I>>()?;
-        let a_cols = A_cols.extract::<Arg<'py, I>>()?;
-        let b_cols = B_cols.extract::<Arg<'py, I>>()?;
         let a = SparseArrays::<I, F>::extract(A, "A")?;
         let b = B
             .extract::<PyReadonlyArray2<F>>()
             .map_err(|_| PyTypeError::new_err("B must be a 2d array of the dtype of A"))?;
-        let center = B_center.map(|c| vector::<F>(c, b.shape()[1], "B_center")).transpose()?;
         let (n, m) = a.shape;
-        let a = a.view(n, "A")?;
-        let a = a.view(n).expect("checked");
-        a.check_monotone().map_err(|e| format_error(e, "A", n + 1))?;
-        let d = ro_slice(&d);
-        let rows = ro_slice(&rows);
-        let a_cols = ro_slice(&a_cols);
-        let b_cols = ro_slice(&b_cols);
-        let (nac, nbc) = (a_cols.len(), b_cols.len());
-        let mut out = vec![F::default(); nac * nbc];
-        if !rows.is_empty() && nac > 0 && nbc > 0 && a.nnz() > 0 {
-            let n_rows = n.min(b.shape()[0]);
-            if d.len() < n_rows {
-                return Err(PyValueError::new_err("d must have one entry per row of A"));
-            }
-            check_indices(&rows, n_rows, "row")?;
-            check_indices(&a_cols, m, "A column")?;
-            check_indices(&b_cols, b.shape()[1], "B column")?;
-            check_indices(a.indices(), m, "A.indices")?;
-            let acol_map = position_map(&a_cols, m);
-            let center = center.as_ref().map(|c| ro_slice(c));
-            let b = Centered { x: b.as_array(), center: center.as_deref() };
-            py.detach(|| {
-                kernels::csr_dense_sandwich(a, b, &d, &rows, &acol_map, &b_cols, &mut out)
-            });
+        let r = b.shape()[1];
+        if b.shape()[0] != n {
+            return Err(PyValueError::new_err("B must have one row per row of A"));
         }
-        let out = Array2::from_shape_vec((nac, nbc), out).expect("shape matches length");
+        let d = exact_vector::<F>(d, n, "d")?;
+        let center = B_center.map(|c| vector::<F>(c, r, "B_center")).transpose()?;
+        let (d, center) = (ro_slice(&d), center.as_ref().map(|c| ro_slice(c)));
+        let a = a.slices();
+        let rows = rows.as_ref().map(|x| ro_slice(x));
+        let a_cols = A_cols.as_ref().map(|x| ro_slice(x));
+        let b_cols = B_cols.as_ref().map(|x| ro_slice(x));
+        let rows = Indices::unordered(rows.as_deref(), n);
+        let a_cols = Indices::ordered(a_cols.as_deref(), m);
+        let b_cols = Indices::ordered(b_cols.as_deref(), r);
+        let b = Centered { x: b.as_array(), center: center.as_deref() };
+        let out = py.detach(|| kernels::csr_dense_sandwich(a.csr(), b, &d, rows, a_cols, b_cols))?;
         Ok(out.into_pyarray(py).into_any())
     }))
 }
@@ -261,8 +224,8 @@ fn matvec_unrestricted<'py>(
             MatVec::Csr => (n_rows, n_cols),
             MatVec::Csc => (n_cols, n_rows),
         };
-        let x = x.view(n_major, "X")?;
-        let x = x.view(n_major).expect("checked");
+        let x = x.slices();
+        let x = x.compressed(n_major, n_minor);
         let v = ro_slice(&v);
         if v.len() < n_minor {
             return Err(PyValueError::new_err(format!(
@@ -333,8 +296,8 @@ fn matvec_restricted<'py>(
 ) -> PyResult<Bound<'py, PyAny>> {
     for_float!(&data_of(x)?, "X.data", F => for_index!(&indices_of(x)?, "X.indices", I => {
         let v = v.extract::<Arg<'py, F>>()?;
-        let rows = rows.extract::<Arg<'py, I>>()?;
-        let cols = cols.extract::<Arg<'py, I>>()?;
+        let rows = rows.extract::<Arg<'py, i32>>()?;
+        let cols = cols.extract::<Arg<'py, i32>>()?;
         let x = SparseArrays::<I, F>::extract(x, "X")?;
         let (n_rows, n_cols) = x.shape;
         let v = ro_slice(&v);
@@ -344,17 +307,17 @@ fn matvec_restricted<'py>(
         check_indices(&cols, n_cols, "column")?;
         let out = match which {
             MatVec::Csr => {
-                let x = x.view(n_rows, "X")?;
-                let col_included = included_mask(&cols, n_cols);
+                let x = x.slices();
+                let col_included = kernels::included_mask(Indices::Listed(&cols), n_cols);
                 let mut out = vec![F::default(); rows.len()];
-                py.detach(|| kernels::matvec::<I, F, true>(x.view(n_rows).expect("checked"), &v, &rows, &col_included, &mut out))?;
+                py.detach(|| kernels::matvec::<I, F, true>(x.csr(), &v, &rows, &col_included, &mut out))?;
                 out
             }
             MatVec::Csc => {
-                let x = x.view(n_cols, "X")?;
-                let row_included = included_mask(&rows, n_rows);
+                let x = x.slices();
+                let row_included = kernels::included_mask(Indices::Listed(&rows), n_rows);
                 let mut out = vec![F::default(); cols.len()];
-                py.detach(|| kernels::matvec::<I, F, true>(x.view(n_cols).expect("checked"), &v, &cols, &row_included, &mut out))?;
+                py.detach(|| kernels::matvec::<I, F, true>(x.csc(), &v, &cols, &row_included, &mut out))?;
                 out
             }
         };
@@ -412,15 +375,13 @@ fn transpose_square_dot_weights<'py>(
         let weights = weights.extract::<Arg<'py, F>>()?;
         let weights = ro_slice(&weights);
         let n_cols = indptr.len().saturating_sub(1);
-        let x = Owned {
+        let x = Slices {
             data: ro_slice(&data),
             indices: ro_slice(&indices),
             indptr: ro_slice(&indptr),
             shape: (weights.len(), n_cols),
         };
-        let x = x
-            .view(n_cols)
-            .map_err(|e| format_error(e, "the matrix", x.indptr.len()))?;
+        let x = x.csc();
         let mut out = vec![F::default(); n_cols];
         py.detach(|| kernels::transpose_square_dot_weights(x, &weights, &mut out))?;
         Ok(out.into_pyarray(py).into_any())

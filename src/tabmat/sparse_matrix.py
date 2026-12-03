@@ -195,7 +195,12 @@ class SparseMatrix(MatrixBase):
         """Perform a sandwich product: X.T @ diag(d) @ X."""
         d = prepare_vector(d)
         check_sandwich_compatible(self, d)
-        rows, cols = setup_restrictions(self.shape, rows, cols, dtype=self.idx_dtype)
+        # None selects everything. NOTE: We assume that rows are unique: the
+        # kernel takes any array that lists all of them as no restriction.
+        if rows is not None:
+            rows = set_up_rows_or_cols(rows, self.shape[0])
+        if cols is not None:
+            cols = set_up_rows_or_cols(cols, self.shape[1])
         return sparse_sandwich(self, self.array_csr, d, rows, cols)
 
     def _cross_sandwich(
@@ -246,10 +251,12 @@ class SparseMatrix(MatrixBase):
                 np.float64 or np.float32. This matrix is of type {self.dtype},
                 B is of type {B.dtype}, while d is of type {d.dtype}."""
             )
-        rows, L_cols = setup_restrictions(
-            self.shape, rows, L_cols, dtype=self.idx_dtype
-        )
-        R_cols = set_up_rows_or_cols(R_cols, B.shape[1], dtype=self.idx_dtype)
+        if rows is not None:
+            rows = set_up_rows_or_cols(rows, self.shape[0])
+        if L_cols is not None:
+            L_cols = set_up_rows_or_cols(L_cols, self.shape[1])
+        if R_cols is not None:
+            R_cols = set_up_rows_or_cols(R_cols, B.shape[1])
         return csr_dense_sandwich(
             self.array_csr, B, d, rows, L_cols, R_cols, B_center=B_center
         )
