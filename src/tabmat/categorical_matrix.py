@@ -178,8 +178,8 @@ from .crabmat.categorical import (
     sandwich_categorical,
     transpose_matvec,
 )
+from .crabmat.split import sandwich_cat_cat, sandwich_cat_dense
 from .dense_matrix import DenseMatrix
-from .ext.split import sandwich_cat_cat, sandwich_cat_dense, sandwich_cat_sparse
 from .matrix_base import MatrixBase
 from .sparse_matrix import SparseMatrix
 from .util import (
@@ -749,15 +749,6 @@ class CategoricalMatrix(MatrixBase):
         dense_center: np.ndarray | None = None,
     ) -> np.ndarray:
         # dense_center (one value per column of other) centers other in the kernel.
-        if other.flags["C_CONTIGUOUS"]:
-            is_c_contiguous = True
-        elif other.flags["F_CONTIGUOUS"]:
-            is_c_contiguous = False
-        else:
-            raise ValueError(
-                "Input array needs to be either C-contiguous or F-contiguous."
-            )
-
         rows, R_cols = setup_restrictions((self.shape[0], other.shape[1]), rows, R_cols)
 
         res = sandwich_cat_dense(
@@ -767,9 +758,8 @@ class CategoricalMatrix(MatrixBase):
             other,
             rows,
             R_cols,
-            is_c_contiguous,
-            has_missings=self._has_missings,
             drop_first=self.drop_first,
+            has_missings=self._has_missings,
             dense_center=dense_center,
         )
 
@@ -798,11 +788,10 @@ class CategoricalMatrix(MatrixBase):
             other.shape[1],
             d,
             rows,
-            d.dtype,
-            self.drop_first,
-            other.drop_first,
-            self._has_missings,
-            other._has_missings,
+            i_drop_first=self.drop_first,
+            j_drop_first=other.drop_first,
+            i_has_missings=self._has_missings,
+            j_has_missings=other._has_missings,
         )
 
         res = _row_col_indexing(res, L_cols, R_cols)
@@ -816,42 +805,12 @@ class CategoricalMatrix(MatrixBase):
         L_cols: np.ndarray | None,
         R_cols: np.ndarray | None,
     ) -> np.ndarray:
-        # The kernel writes column i of self into column out_pos[i] of the
-        # output and skips columns with out_pos[i] == -1, so it only allocates
-        # the len(L_cols) columns it returns.
-        out_pos = None
-        if d.dtype == other.dtype and d.dtype in (np.float32, np.float64):
-            if L_cols is None:
-                out_pos = np.arange(self.shape[1], dtype=np.int32)
-            else:
-                out_pos = np.full(self.shape[1], -1, dtype=np.int32)
-                out_pos[L_cols] = np.arange(len(L_cols), dtype=np.int32)
-                # A column that appears twice in L_cols would only be filled in
-                # once, so fall back to scipy, which handles duplicates.
-                if np.count_nonzero(out_pos >= 0) < len(L_cols):
-                    out_pos = None
+        term_1 = self.multiply(d)  # multiply will deal with drop_first
 
-        if out_pos is None:
-            term_1 = self.multiply(d)  # multiply will deal with drop_first
-            term_1 = _row_col_indexing(term_1, rows, L_cols)
-            return term_1.T.dot(_row_col_indexing(other, rows, R_cols)).toarray()
+        term_1 = _row_col_indexing(term_1, rows, L_cols)
 
-        # The kernel skips negative codes, i.e. missing values and, after
-        # subtracting drop_first, the dropped category.
-        idx_dtype = np.result_type(other.indices.dtype, other.indptr.dtype)
-        R_cols = set_up_rows_or_cols(R_cols, other.shape[1], dtype=idx_dtype)
-        return sandwich_cat_sparse(
-            self.indices,
-            out_pos,
-            self.shape[1] if L_cols is None else len(L_cols),
-            d,
-            other.data,
-            other.indices.astype(idx_dtype, copy=False),
-            other.indptr.astype(idx_dtype, copy=False),
-            rows,
-            R_cols,
-            self.drop_first,
-        )
+        res = term_1.T.dot(_row_col_indexing(other, rows, R_cols)).toarray()
+        return res
 
     def multiply(self, other) -> SparseMatrix:
         """Element-wise multiplication.
