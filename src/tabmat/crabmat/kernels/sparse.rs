@@ -53,6 +53,9 @@ const ROW_BLOCK: usize = 128;
 /// Columns of the dense `B` per block of [`sandwich_dense`].
 const DENSE_COL_BLOCK: usize = 128;
 
+/// Bytes of the widest SIMD vector that `pulp` dispatches to (AVX-512).
+const WIDEST_VECTOR: usize = 64;
+
 /// Nonzeros per parallel task of the kernels that make one pass over the
 /// nonzeros (the matrix-vector products, the weighted sums of squares and
 /// the categorical x sparse cross product): the rows (or columns) of a task
@@ -315,6 +318,16 @@ unsafe fn pack_rows<F: Float>(
 /// dispatches to the instruction set detected at run time: every nonzero
 /// `A[k, i]` of the block's rows `rows` adds `A[k, i] * R[k, :]` to row `i`
 /// of `outtemp` (columns `cj`), with `r` the packed panel `R`.
+///
+/// A block narrower than one vector is widened to one vector: the rows of
+/// `r` and of `outtemp` have room for it ([`sandwich_dense`] pads the rows of
+/// `outtemp`), and what the extra lanes add to the padding is never read.
+/// Otherwise every axpy of 5 dense columns would run in the scalar tail
+/// under AVX-512 (8 lanes); widened, the sandwich of a 1M x 50 matrix with
+/// 5 dense columns measured 1.04-1.07x faster at one thread on a Xeon
+/// 8488C. Masking the tail instead (`pulp`'s partial loads and stores) was
+/// 1.2x slower there, since under AVX-512 `pulp` reaches every masked load
+/// and store through an indirect jump into a table of assembly stubs.
 struct CsrDenseBlock<'a, I, F> {
     a: Compressed<'a, I, F>,
     rows: Indices<'a>,
@@ -339,7 +352,8 @@ impl<I: Index, F: SimdFloat> WithSimd for CsrDenseBlock<'_, I, F> {
             out_stride,
             cj,
         } = self;
-        let jlen = cj.len();
+        let lanes = size_of::<F::Vec<S>>() / size_of::<F>();
+        let jlen = cj.len().max(lanes);
         let indptr = IndexError::new("indptr", a.nnz());
         let stored = IndexError::new("stored", acol_map.len());
         for (k, rrow) in r.chunks(DENSE_COL_BLOCK).enumerate().take(rows.len()) {
@@ -391,9 +405,21 @@ pub fn sandwich_dense<I: Index, F: SimdFloat>(
     }
     let acol_map = position_map(a_cols, a.n_minor);
     let acol_map = &acol_map[..];
+    // The per-worker partial results have the layout of `out`, except that a
+    // last block of dense columns narrower than the widest vector gets rows
+    // padded to one vector (see `CsrDenseBlock`): they are then summed into
+    // a padded copy of `out`.
+    let nb = b_cols.len();
+    let last_block = (nb - 1) % DENSE_COL_BLOCK + 1;
+    let out_stride = nb + (WIDEST_VECTOR / size_of::<F>()).saturating_sub(last_block);
+    let mut padded = Vec::new();
     let out = result.as_slice_mut().expect("standard layout");
-    // the per-thread partial results have the layout of out
-    let out_stride = b_cols.len();
+    let acc = if out_stride == nb {
+        &mut *out
+    } else {
+        padded.resize(a_cols.len() * out_stride, F::default());
+        &mut padded[..]
+    };
     let arch = Arch::new();
     // the center as a vector with one entry per column of b
     let mu: Cow<'_, [F]> = match b.center {
@@ -406,7 +432,7 @@ pub fn sandwich_dense<I: Index, F: SimdFloat>(
     let x_rows = Blocks::new(0..rows.len(), ROW_BLOCK);
     let b_blocks = Blocks::new(0..b_cols.len(), DENSE_COL_BLOCK);
     let n_workers = x_rows.len().min(rayon::current_num_threads()).max(1);
-    try_partial_sums(n_workers, out, |w, outtemp| {
+    try_partial_sums(n_workers, acc, |w, outtemp| {
         let mut panel = vec![F::default(); ROW_BLOCK * DENSE_COL_BLOCK];
         for rk in x_rows.part(w, n_workers).iter() {
             let rows = rows.part(rk);
@@ -433,11 +459,17 @@ pub fn sandwich_dense<I: Index, F: SimdFloat>(
         }
         Ok(())
     })?;
+    for (o, p) in out
+        .chunks_exact_mut(nb)
+        .zip(padded.chunks_exact(out_stride))
+    {
+        o.copy_from_slice(&p[..nb]);
+    }
     if let Indices::Listed(listed) = a_cols {
         for (p, &col) in listed.iter().enumerate() {
             let last = acol_map[col.as_usize()] as usize;
             if last != p {
-                out.copy_within(last * out_stride..(last + 1) * out_stride, p * out_stride);
+                out.copy_within(last * nb..(last + 1) * nb, p * nb);
             }
         }
     }
@@ -918,6 +950,45 @@ mod tests {
                 });
                 let out = out.into_raw_vec_and_offset().0;
                 assert_close(&out, &expected, 1e-12, &format!("sandwich_dense {cols:?}"));
+            }
+        }
+    }
+
+    #[test]
+    fn sandwich_dense_widens_narrow_blocks() {
+        // 1 and 3 dense columns (narrower than a vector under AVX-512 or
+        // NEON), and 129 (a last block of one column), with a row and
+        // column subset
+        let mut rng = Rng::new(9);
+        let (n, m) = (300, 6);
+        let sp = random_sparse(&mut rng, n, m, 0.3);
+        let at = compressed(&sp.csr, m);
+        let d = rng.values(n, 1.0);
+        let rows = rng.subset(n);
+        let a_cols = [4, 1, 5];
+        for r in [1, 3, 129] {
+            let b = Array2::from_shape_vec((n, r), rng.values(n * r, 0.0)).unwrap();
+            let bop = Centered {
+                x: b.view(),
+                center: None,
+            };
+            let mut expected = vec![0.0; a_cols.len() * r];
+            for (ci, &i) in a_cols.iter().enumerate() {
+                for j in 0..r {
+                    expected[ci * r + j] = rows
+                        .iter()
+                        .map(|&k| d[k as usize] * sp.dense[[k as usize, i]] * b[[k as usize, j]])
+                        .sum();
+                }
+            }
+            let a_sel: Vec<i32> = a_cols.iter().map(|&c| c as i32).collect();
+            for threads in THREADS {
+                let out = with_threads(threads, || {
+                    let (rows, a_sel) = (Indices::Listed(&rows), Indices::Listed(&a_sel));
+                    sandwich_dense(at, bop, &d, rows, a_sel, Indices::all(r)).unwrap()
+                });
+                let out = out.into_raw_vec_and_offset().0;
+                assert_close(&out, &expected, 1e-12, &format!("{r} dense columns"));
             }
         }
     }
