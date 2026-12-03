@@ -5,16 +5,16 @@
 //! (or anything with `data`, `indices`, `indptr` and `shape` attributes);
 //! each function says which format it reads. The floating point type
 //! (`float32` or `float64`) and the index type (`int32` or `int64`) of a
-//! call are those of the matrix, as with Cython's fused types. A dense `B`
-//! and the vector a product is taken with (`d`, `v`) must have the matrix's
-//! floating point type: converting them would silently compute in its
-//! precision, so that is left to the caller. The center and the weights are
-//! converted if need be ([`Arg`]). The vectors must have exactly the length
-//! of the axis they belong to. Row and column selections are `int32` index
-//! arrays, `None` for all. The matrix-vector products add to an output array
-//! that the caller supplies, like the dense ones; the sandwiches and the
-//! sums of squares return a new array. The kernels check the structure of
-//! the matrices and every index.
+//! call are those of the matrix. A dense `B` and the vector a product is
+//! taken with (`d`, `v`) must have the matrix's floating point type:
+//! converting them would silently compute in its precision, so that is left
+//! to the caller. The center and the weights are converted if need be
+//! ([`Arg`]). The vectors must have exactly the length of the axis they
+//! belong to. Row and column selections are `int32` index arrays, `None` for
+//! all. The matrix-vector products add to an output array that the caller
+//! supplies, like the dense ones; the sandwiches and the sums of squares
+//! return a new array. The kernels check the structure of the matrices and
+//! every index.
 
 use numpy::{IntoPyArray, PyReadonlyArray1, PyReadonlyArray2, PyUntypedArrayMethods};
 use pyo3::exceptions::{PyTypeError, PyValueError};

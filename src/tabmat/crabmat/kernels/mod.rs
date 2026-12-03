@@ -10,28 +10,25 @@
 //!
 //! Every index is checked, so an index outside its axis is reported as an
 //! [`IndexError`] (Python's `IndexError` at the boundary) instead of
-//! corrupting memory; the C++ kernels did not check at all. The check happens
-//! where it is cheapest for the kernel at hand: up front with a vectorised
-//! pass ([`check_indices`]) when the kernel does a whole row or column of
-//! work per index entry, so that the pass is negligible (the dense kernels
-//! still index with bounds checks after it); in L1-sized sub-chunks of the
-//! index array when
-//! the kernel does only a few operations per entry, where a separate pass over
-//! the whole array was measured to cost 20% of the memory traffic; and as a
-//! bounds check in the loop when the index is part of the data stream the loop
-//! reads anyway (the indices of a sparse matrix, the categories of a
-//! categorical matrix). Where a kernel
-//! needs `unsafe`, it is only for the unchecked loads that follow such a
-//! validation, each with a `SAFETY` comment naming it.
+//! corrupting memory. The check happens where it is cheapest for the kernel
+//! at hand: up front with a vectorised pass ([`check_indices`]) when the
+//! kernel does a whole row or column of work per index entry, so that the
+//! pass is negligible (the dense kernels still index with bounds checks after
+//! it); in L1-sized sub-chunks of the index array when the kernel does only a
+//! few operations per entry, where a separate pass over the whole array was
+//! measured to cost 20% of the memory traffic; and as a bounds check in the
+//! loop when the index is part of the data stream the loop reads anyway (the
+//! indices of a sparse matrix, the categories of a categorical matrix). Where
+//! a kernel needs `unsafe`, it is only for the unchecked loads that follow
+//! such a validation, each with a `SAFETY` comment naming it.
 //!
 //! The kernels run on rayon's global thread pool (the bindings release the
 //! GIL around them). Where threads accumulate into the same output, each gets
 //! a private copy that is summed afterwards in thread order
 //! ([`partial_sums`], and [`row_partials`] over row ranges): the result then
-//! only depends on the number of threads, not on their timing (the C++
-//! kernels used atomic adds). Measured against
-//! rayon's own `fold`/`reduce` this costs nothing and is deterministic by
-//! construction.
+//! only depends on the number of threads, not on their timing. Measured
+//! against rayon's own `fold`/`reduce` this costs nothing and is
+//! deterministic by construction.
 //!
 //! Each kernel module carries a `#[cfg(test)]` reference implementation
 //! written as the plainest possible loops, and `cargo test` checks the
@@ -55,8 +52,8 @@ use rayon::prelude::*;
 // Element types
 // ---------------------------------------------------------------------------
 
-/// Element types the floating point kernels are instantiated for, mirroring
-/// Cython's `floating` fused type.
+/// Element types the floating point kernels are instantiated for: numpy's
+/// `float32` and `float64`.
 pub trait Float:
     Copy
     + Default
@@ -76,8 +73,7 @@ impl Float for f32 {}
 impl Float for f64 {}
 
 /// Index types of index arrays (the `indices` and `indptr` of a compressed
-/// sparse matrix, row and column subsets), mirroring Cython's `win_integral`
-/// fused type: scipy uses `int32` or `int64`.
+/// sparse matrix, row and column subsets): scipy uses `int32` or `int64`.
 pub trait Index: Copy + Default + Send + Sync + Ord + private::Sealed + 'static {
     /// The index as a `usize`; a negative index becomes a huge value, which
     /// the bounds checks of the kernels reject.
@@ -553,7 +549,7 @@ impl<'a> Indices<'a> {
     /// not matter, because it is summed over or only used as a set: `None`
     /// is every entry, and so is an array with an entry per element of the
     /// axis, judged by its length alone (the indices are assumed to be
-    /// unique, as in the Cython original).
+    /// unique).
     pub fn unordered(listed: Option<&'a [i32]>, axis_len: usize) -> Self {
         match listed {
             Some(idx) if idx.len() != axis_len => Indices::Listed(idx),

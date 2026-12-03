@@ -6,13 +6,12 @@
 //! Every function dispatches on the dtype of one array (the matrix, or the
 //! weights `d` where there is no matrix) with [`for_float!`] (and
 //! [`for_index!`] where the index type matters), so each kernel is compiled
-//! once per element type like Cython's fused types. The other one-dimensional
-//! arguments are accepted as anything numpy can convert to that dtype
-//! ([`Arg`]): the Python layer passes matching dtypes on every hot path, so
-//! the conversion only ever costs something for callers that do not, and
-//! never raises. Output arrays, two-dimensional arrays and sparse matrices
-//! must match the dtype exactly, since converting them would silently copy
-//! the data.
+//! once per element type. The other one-dimensional arguments are accepted as
+//! anything numpy can convert to that dtype ([`Arg`]): the Python layer
+//! passes matching dtypes on every hot path, so the conversion only ever
+//! costs something for callers that do not, and never raises. Output arrays,
+//! two-dimensional arrays and sparse matrices must match the dtype exactly,
+//! since converting them would silently copy the data.
 
 use std::borrow::Cow;
 
@@ -42,8 +41,8 @@ pub fn dtype_of<'py>(arr: &Bound<'py, PyAny>, what: &str) -> PyResult<Bound<'py,
 
 /// Evaluates `$body` with the type alias `$T` bound to the Rust type of the
 /// dtype of the numpy array `$arr`, which must be one of `$types`; raises
-/// `TypeError` otherwise. `$body` is compiled once per listed type, like a
-/// Cython function over a fused type, and must evaluate to a `PyResult`.
+/// `TypeError` otherwise. `$body` is compiled once per listed type and must
+/// evaluate to a `PyResult`.
 macro_rules! with_dtype {
     ($arr:expr, $what:expr, $T:ident in [$($t:ty),+ $(,)?] => $body:expr) => {{
         let arr: &::pyo3::Bound<'_, ::pyo3::PyAny> = $arr;

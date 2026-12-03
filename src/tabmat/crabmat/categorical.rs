@@ -150,7 +150,6 @@ fn multiply<'py>(
 ) -> PyResult<(Bound<'py, PyAny>, PyArrayI32<'py>, PyArrayI32<'py>)> {
     let indices = ro_slice(&indices);
     let (new_indices, indptr) = kernels::csr_structure(&indices, drop_first);
-    // The dtypes of Cython's `numeric` fused type plus `long long`.
     let data = with_dtype!(d, "d", T in [f64, f32, i64, i32, i16, Complex64, Complex32] => {
         let d = d.extract::<PyReadonlyArray1<T>>()?;
         Ok(kernels::kept_data(&indices, &ro_slice(&d), drop_first).into_pyarray(py).into_any())
