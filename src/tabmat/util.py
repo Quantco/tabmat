@@ -11,13 +11,13 @@ def set_up_rows_or_cols(
 
 
 def prepare_vector(vec) -> np.ndarray:
-    """Return `vec` as an array that the Cython kernels can read.
+    """Return `vec` as an array that the compiled kernels can read.
 
-    The kernels pass pointers to C++ loops, so a 1-d vector must be C-contiguous
-    and in native byte order. Other vectors are copied; aligned ones are returned
-    as they are. Read-only vectors are fine, because the kernels take `const`
-    memoryviews. Higher-dimensional arrays only get their byte order fixed, because
-    they are never handed to a kernel as a whole.
+    The kernels take a 1-d vector only in native byte order and read it as one
+    contiguous slice, so a 1-d vector that is byte-swapped or strided is copied;
+    others are returned as they are. Read-only vectors are fine, because the
+    kernels never write to them. Higher-dimensional arrays only get their byte
+    order fixed, because they are never handed to a kernel as a whole.
     """
     vec = np.asarray(vec)
     native = vec.dtype.isnative
