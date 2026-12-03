@@ -23,32 +23,13 @@
 use rayon::prelude::*;
 
 use super::{
-    category_column, check_indices, row_partials, Float, IndexError, Indices, PARALLEL_MIN_ROWS,
-    VALIDATE_CHUNK,
+    category_column, row_partials, Float, IndexError, Indices, PARALLEL_MIN_ROWS, VALIDATE_CHUNK,
 };
-
-/// Indicator of the columns listed in `cols`.
-pub fn col_mask(cols: &[i32], n_cols: usize) -> Result<Vec<bool>, IndexError> {
-    check_indices(cols, n_cols, "column")?;
-    let mut mask = vec![false; n_cols];
-    for &c in cols {
-        mask[c as usize] = true;
-    }
-    Ok(mask)
-}
 
 /// The mask of the columns `cols`, `None` for all columns.
 fn col_mask_of(cols: Indices<'_>, n_cols: usize) -> Result<Option<Vec<bool>>, IndexError> {
-    match cols {
-        Indices::Range { start: 0, end } if end == n_cols => Ok(None),
-        Indices::Range { start, end } => {
-            cols.check(n_cols, "column")?;
-            let mut mask = vec![false; n_cols];
-            mask[start..end].fill(true);
-            Ok(Some(mask))
-        }
-        Indices::Listed(cols) => col_mask(cols, n_cols).map(Some),
-    }
+    cols.check(n_cols, "column")?;
+    Ok((!cols.is_all(n_cols)).then(|| cols.mask(n_cols)))
 }
 
 /// `out[col] += val` for every `(index, val)` pair in `gathered`, `col`
@@ -404,7 +385,7 @@ mod tests {
         let rows = Indices::Listed(&[0, 7]);
         assert!(transpose_matvec::<f64, true>(&indices, &v, &mut out, rows, all, true).is_err());
         assert!(matvec::<f64, false>(&indices, &v, &mut out, all, false).is_err());
-        assert!(col_mask(&[0, 3], 3).is_err());
+        assert!(col_mask_of(Indices::Listed(&[0, 3]), 3).is_err());
     }
 
     #[test]

@@ -557,6 +557,27 @@ impl<'a> Indices<'a> {
         }
     }
 
+    /// Whether the indices are every entry of an axis of `axis_len` entries,
+    /// in order.
+    pub fn is_all(self, axis_len: usize) -> bool {
+        matches!(self, Indices::Range { start: 0, end } if end == axis_len)
+    }
+
+    /// Which of the `axis_len` entries of the axis the indices name, for
+    /// indices that passed [`Self::check`].
+    pub fn mask(self, axis_len: usize) -> Vec<bool> {
+        let mut mask = vec![false; axis_len];
+        match self {
+            Indices::Range { start, end } => mask[start..end].fill(true),
+            Indices::Listed(idx) => {
+                for &i in idx {
+                    mask[i.as_usize()] = true;
+                }
+            }
+        }
+        mask
+    }
+
     /// Checks that the indices are entries of an axis of `axis_len`
     /// entries; `what` names the axis in the error.
     pub fn check(self, axis_len: usize, what: &'static str) -> Result<(), IndexError> {
@@ -621,6 +642,27 @@ impl<'a> Indices<'a> {
                 buf.extend(idx.iter().map(|&i| src[i.as_usize()]));
                 buf
             }
+        }
+    }
+}
+
+/// Lets `product` add its result, which has an entry per index of
+/// `indices`, to those entries of `out`: to `out` itself for a range, by
+/// way of a buffer for a list, which may name an entry more than once.
+pub fn add_at<F: Float, E>(
+    indices: Indices<'_>,
+    out: &mut [F],
+    product: impl FnOnce(&mut [F]) -> Result<(), E>,
+) -> Result<(), E> {
+    match indices {
+        Indices::Range { start, end } => product(&mut out[start..end]),
+        Indices::Listed(indices) => {
+            let mut selected = vec![F::default(); indices.len()];
+            product(&mut selected)?;
+            for (&i, value) in indices.iter().zip(selected) {
+                out[i.as_usize()] += value;
+            }
+            Ok(())
         }
     }
 }
@@ -1092,6 +1134,28 @@ mod tests {
         ));
         assert!(Indices::all(3).check(3, "row").is_ok());
         assert!(Indices::all(4).check(3, "row").is_err());
+    }
+
+    #[test]
+    fn masks_and_adding_at_indices() {
+        let listed = Indices::Listed(&[2, 0, 2]);
+        let range = Indices::all(4).part(1..3);
+        assert!(Indices::all(3).is_all(3));
+        assert!(!Indices::all(3).is_all(4) && !range.is_all(2) && !listed.is_all(3));
+        assert_eq!(listed.mask(3), [true, false, true]);
+        assert_eq!(range.mask(4), [false, true, true, false]);
+        // a listed index twice gets its product twice; a failure leaves a
+        // listed `out` as it was
+        let ones = |part: &mut [f64]| {
+            part.iter_mut().for_each(|p| *p += 1.0);
+            Ok::<(), ()>(())
+        };
+        let mut out = [0.5; 4];
+        add_at(listed, &mut out[..3], ones).unwrap();
+        add_at(range, &mut out, ones).unwrap();
+        assert_eq!(out, [1.5, 1.5, 3.5, 0.5]);
+        assert_eq!(add_at(listed, &mut out, |_| Err(7)), Err(7));
+        assert_eq!(out, [1.5, 1.5, 3.5, 0.5]);
     }
 
     #[test]

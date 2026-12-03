@@ -31,7 +31,7 @@ use pulp::{Arch, Simd, WithSimd};
 use rayon::prelude::*;
 
 use super::{
-    axpy_lanes, axpy_lanes_at, dot_lanes, dot_lanes_at, for_each, mirror_lower_triangle,
+    add_at, axpy_lanes, axpy_lanes_at, dot_lanes, dot_lanes_at, for_each, mirror_lower_triangle,
     partial_sums, unzip, Blocks, Center, Centered, Float, Index, IndexError, Indices, SimdFloat,
 };
 
@@ -850,24 +850,10 @@ pub fn product<F: SimdFloat>(
     rows.check(x.nrows(), "row")?;
     cols.check(x.ncols(), "column")?;
     let product = Product::new(x, v, rows, cols, per);
-    add_at(selection, out, |out| product.run(false, out));
-    Ok(())
-}
-
-/// Lets `product` add its result, which has an entry per index of
-/// `indices`, to those entries of `out`: to `out` itself for a range, by
-/// way of a buffer for a list.
-fn add_at<F: Float>(indices: Indices<'_>, out: &mut [F], product: impl FnOnce(&mut [F])) {
-    match indices {
-        Indices::Range { start, end } => product(&mut out[start..end]),
-        Indices::Listed(indices) => {
-            let mut selected = vec![F::default(); indices.len()];
-            product(&mut selected);
-            for (&i, value) in indices.iter().zip(selected) {
-                out[i.as_usize()] += value;
-            }
-        }
-    }
+    add_at(selection, out, |out| {
+        product.run(false, out);
+        Ok(())
+    })
 }
 
 /// `out[j] += sum_i weights[i] * (X[i, j] - shift[j])**2`, with `shift` the
