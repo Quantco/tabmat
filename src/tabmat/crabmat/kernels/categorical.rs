@@ -24,11 +24,12 @@
 //! another categorical matrix ([`sandwich_cat_cat`]), the off-diagonal
 //! blocks of a `tabmat.SplitMatrix` sandwich, scatter `d[k]` (times a row of
 //! the dense matrix) into the result row of each selected row's category,
-//! also with [`row_partials`]. They validate `rows` in L1-sized sub-chunks
-//! ([`checked_chunks`]) and then load the rows' data without checks, since a
-//! check per load cost up to 50% in the kernels whose result fits the cache,
-//! and a validation pass over the whole array cost 20% of memory traffic in
-//! the parallel, bandwidth-bound case.
+//! also with [`row_partials`]. A range of rows is walked in order. A list of
+//! rows is validated in L1-sized sub-chunks ([`checked_chunks`]) and the
+//! rows' data then loaded without checks, since a check per load cost up to
+//! 50% in the kernels whose result fits the cache, and a validation pass over
+//! the whole array cost 20% of memory traffic in the parallel,
+//! bandwidth-bound case.
 
 use ndarray::Array2;
 use rayon::prelude::*;
@@ -240,14 +241,60 @@ unsafe fn add_row<F: Float, const CENTERED: bool>(
     }
 }
 
+/// `out[cat, :] += d * (mat_j - center)[row, j_cols]` for every
+/// `(row, index, d)` in `gathered`, `cat` being the column of category
+/// `index`: the loop of [`sandwich_cat_dense`]. Rows with a dropped or
+/// missing category are skipped; `out` has a row of `j_cols.len()` entries
+/// for each of the `i_ncol` categories.
+///
+/// # Safety
+/// Every `row` is a row of `mat_j` and every entry of `j_cols` a column.
+#[inline(always)]
+unsafe fn scatter_rows<F: Float, const MAY_SKIP: bool>(
+    gathered: impl Iterator<Item = (usize, i32, F)>,
+    mat_j: Centered<'_, F>,
+    j_cols: &[i32],
+    out: &mut [F],
+    i_ncol: usize,
+    drop_first: bool,
+) -> Result<(), IndexError> {
+    let nj = j_cols.len();
+    let centered = mat_j.center.is_some();
+    let mu = mat_j.center.unwrap_or(&[]);
+    for (k, index, dk) in gathered {
+        let Some(i) = category_column::<MAY_SKIP>(index, drop_first) else {
+            continue;
+        };
+        if i >= i_ncol {
+            return Err(IndexError::new("category", i_ncol));
+        }
+        let out_row = &mut out[i * nj..(i + 1) * nj];
+        // SAFETY: the caller's contract; `mu` has an entry per column of
+        // `mat_j`.
+        if centered {
+            unsafe { add_row::<F, true>(mat_j, mu, k, dk, j_cols, out_row) };
+        } else {
+            unsafe { add_row::<F, false>(mat_j, mu, k, dk, j_cols, out_row) };
+        }
+    }
+    Ok(())
+}
+
 /// `cat[rows].T @ diag(d[rows]) @ (mat_j - center)[rows, j_cols]`, an
 /// `i_ncol x len(j_cols)` matrix, for the categorical matrix with the row
 /// categories `indices` and `i_ncol` columns, and `mat_j` any strided view
 /// with an optional per-column center: `out[cat[k], :] += d[k] * (mat_j -
 /// center)[k, j_cols]` over the rows `k` in `rows`. `d` and `mat_j` have an
 /// entry per row of `indices`. An index or category outside its axis is an
-/// error: `j_cols` is checked up front, `rows` chunk by chunk and the
-/// categories row by row. All rows are walked as a list of them.
+/// error: `j_cols` and a range of rows are checked up front, a list of rows
+/// chunk by chunk and the categories row by row.
+///
+/// The dense columns are gathered through a list, which is written out for
+/// a range of them (one entry per dense column): a loop over the range
+/// itself measured 1.1-1.4x slower on a Fortran-ordered `mat_j` of 5
+/// columns without a center over all rows at one thread (x86-64), where the
+/// compiler leaves the strided walk as a scalar loop behind per-row run-time
+/// checks, while it unrolls the gather.
 pub fn sandwich_cat_dense<F: Float, const MAY_SKIP: bool>(
     mat_j: Centered<'_, F>,
     indices: &[i32],
@@ -264,39 +311,45 @@ pub fn sandwich_cat_dense<F: Float, const MAY_SKIP: bool>(
     if rows.len() == 0 || j_cols.len() == 0 || i_ncol == 0 {
         return Ok(result);
     }
-    let (rows, j_cols) = (rows.as_slice(), j_cols.as_slice());
-    let (rows, j_cols) = (&rows[..], &j_cols[..]);
     let out = result.as_slice_mut().expect("standard layout");
-    let nj = j_cols.len();
     let n_rows = indices.len().min(d.len()).min(mat_j.nrows());
-    let n_cats = i_ncol;
-    let centered = mat_j.center.is_some();
-    let mu = mat_j.center.unwrap_or(&[]);
-    let category = IndexError::new("category", n_cats);
-    row_partials(rows.len(), out, move |r, out| {
-        for rows in checked_chunks(&rows[r], n_rows, "row") {
-            for &k in rows? {
-                let k = k as usize;
-                // SAFETY (all unchecked loads in this loop): the chunk of
-                // `rows` was just checked against the lengths of `indices`
-                // and `d` and the rows of `mat_j`; `j_cols` was checked
-                // above, and `mu` has an entry per column of `mat_j`.
-                let (index, dk) = unsafe { (*indices.get_unchecked(k), *d.get_unchecked(k)) };
-                let Some(i) = category_column::<MAY_SKIP>(index, drop_first) else {
-                    continue;
-                };
-                if i >= n_cats {
-                    return Err(category);
-                }
-                let out_row = &mut out[i * nj..(i + 1) * nj];
-                if centered {
-                    unsafe { add_row::<F, true>(mat_j, mu, k, dk, j_cols, out_row) };
-                } else {
-                    unsafe { add_row::<F, false>(mat_j, mu, k, dk, j_cols, out_row) };
-                }
-            }
+    if let Indices::Range { .. } = rows {
+        rows.check(n_rows, "row")?;
+    }
+    let j_list: Vec<i32>;
+    let j_cols = match j_cols {
+        Indices::Range { start, end } => {
+            let end = i32::try_from(end).expect("the columns fit an i32 index");
+            j_list = (start as i32..end).collect();
+            &j_list[..]
         }
-        Ok(())
+        Indices::Listed(j_cols) => j_cols,
+    };
+    row_partials(rows.len(), out, move |r, out| match rows.part(r) {
+        Indices::Range { start, end } => {
+            let gathered = (start..end)
+                .zip(&indices[start..end])
+                .zip(&d[start..end])
+                .map(|((k, &index), &dk)| (k, index, dk));
+            // SAFETY: the range of rows and `j_cols` were checked above.
+            unsafe { scatter_rows::<F, MAY_SKIP>(gathered, mat_j, j_cols, out, i_ncol, drop_first) }
+        }
+        Indices::Listed(rows) => {
+            for rows in checked_chunks(rows, n_rows, "row") {
+                // SAFETY (the loads here and in `scatter_rows`): the chunk
+                // of `rows` was just checked against the lengths of
+                // `indices` and `d` and the rows of `mat_j`; `j_cols` was
+                // checked above.
+                let gathered = rows?.iter().map(|&k| {
+                    let k = k as usize;
+                    unsafe { (k, *indices.get_unchecked(k), *d.get_unchecked(k)) }
+                });
+                unsafe {
+                    scatter_rows::<F, MAY_SKIP>(gathered, mat_j, j_cols, out, i_ncol, drop_first)?
+                };
+            }
+            Ok(())
+        }
     })?;
     Ok(result)
 }
@@ -305,13 +358,44 @@ pub fn sandwich_cat_dense<F: Float, const MAY_SKIP: bool>(
 // sandwich_cat_cat: cat_i.T @ diag(d) @ cat_j
 // ---------------------------------------------------------------------------
 
+/// `out[i, j] += d` for every `(i_index, j_index, d)` in `gathered`, `i`
+/// and `j` being the columns of the two categories: the loop of
+/// [`sandwich_cat_cat`]. Rows in which either category is dropped or
+/// missing are skipped; `out` has a row of `j_ncol` entries for each of the
+/// `i_ncol` categories of the first matrix.
+#[inline(always)]
+fn scatter_pairs<F: Float, const MAY_SKIP: bool>(
+    gathered: impl Iterator<Item = (i32, i32, F)>,
+    out: &mut [F],
+    (i_ncol, j_ncol): (usize, usize),
+    (i_drop_first, j_drop_first): (bool, bool),
+) -> Result<(), IndexError> {
+    for (ii, jj, dk) in gathered {
+        // i and j are checked separately: a wrong pair can still land
+        // inside the flattened result.
+        let Some(i) = category_column::<MAY_SKIP>(ii, i_drop_first) else {
+            continue;
+        };
+        if i >= i_ncol {
+            return Err(IndexError::new("category", i_ncol));
+        }
+        let Some(j) = category_column::<MAY_SKIP>(jj, j_drop_first) else {
+            continue;
+        };
+        if j >= j_ncol {
+            return Err(IndexError::new("category", j_ncol));
+        }
+        out[i * j_ncol + j] += dk;
+    }
+    Ok(())
+}
+
 /// `cat_i[rows].T @ diag(d[rows]) @ cat_j[rows]`, an `i_ncol x j_ncol`
 /// matrix, for the categorical matrices with the row categories `i_indices`
 /// and `j_indices`: `out[cat_i[k], cat_j[k]] += d[k]` over the rows `k` in
 /// `rows`. `j_indices` and `d` have an entry per row of `i_indices`. An index
-/// or category outside its axis is an error: `rows` is checked chunk by
-/// chunk and the categories in the loop. All rows are walked as a list of
-/// them.
+/// or category outside its axis is an error: a range of rows is checked up
+/// front, a list of rows chunk by chunk and the categories in the loop.
 #[allow(clippy::too_many_arguments)]
 pub fn sandwich_cat_cat<F: Float, const MAY_SKIP: bool>(
     i_indices: &[i32],
@@ -333,43 +417,39 @@ pub fn sandwich_cat_cat<F: Float, const MAY_SKIP: bool>(
     if rows.len() == 0 || i_ncol == 0 || j_ncol == 0 {
         return Ok(result);
     }
-    let rows = rows.as_slice();
-    let rows = &rows[..];
     let out = result.as_slice_mut().expect("standard layout");
     let n_rows = i_indices.len().min(j_indices.len()).min(d.len());
-    let i_cat = IndexError::new("category", i_ncol);
-    let j_cat = IndexError::new("category", j_ncol);
-    row_partials(rows.len(), out, move |r, out| {
-        for rows in checked_chunks(&rows[r], n_rows, "row") {
-            for &k in rows? {
-                let k = k as usize;
+    if let Indices::Range { .. } = rows {
+        rows.check(n_rows, "row")?;
+    }
+    let (ncols, drop_first) = ((i_ncol, j_ncol), (i_drop_first, j_drop_first));
+    row_partials(rows.len(), out, move |r, out| match rows.part(r) {
+        Indices::Range { start, end } => {
+            let gathered = i_indices[start..end]
+                .iter()
+                .zip(&j_indices[start..end])
+                .zip(&d[start..end])
+                .map(|((&ii, &jj), &dk)| (ii, jj, dk));
+            scatter_pairs::<F, MAY_SKIP>(gathered, out, ncols, drop_first)
+        }
+        Indices::Listed(rows) => {
+            for rows in checked_chunks(rows, n_rows, "row") {
                 // SAFETY: the chunk of `rows` was just checked against the
                 // three lengths.
-                let (ii, jj, dk) = unsafe {
-                    (
-                        *i_indices.get_unchecked(k),
-                        *j_indices.get_unchecked(k),
-                        *d.get_unchecked(k),
-                    )
-                };
-                // i and j are checked separately: a wrong pair can still
-                // land inside the flattened result.
-                let Some(i) = category_column::<MAY_SKIP>(ii, i_drop_first) else {
-                    continue;
-                };
-                if i >= i_ncol {
-                    return Err(i_cat);
-                }
-                let Some(j) = category_column::<MAY_SKIP>(jj, j_drop_first) else {
-                    continue;
-                };
-                if j >= j_ncol {
-                    return Err(j_cat);
-                }
-                out[i * j_ncol + j] += dk;
+                let gathered = rows?.iter().map(|&k| {
+                    let k = k as usize;
+                    unsafe {
+                        (
+                            *i_indices.get_unchecked(k),
+                            *j_indices.get_unchecked(k),
+                            *d.get_unchecked(k),
+                        )
+                    }
+                });
+                scatter_pairs::<F, MAY_SKIP>(gathered, out, ncols, drop_first)?;
             }
+            Ok(())
         }
-        Ok(())
     })?;
     Ok(result)
 }
@@ -722,6 +802,8 @@ mod tests {
             err("column", 2)
         );
         assert_eq!(cat_dense(&[0, 1, 7], all, both), err("category", 2));
+        let beyond = Indices::Range { start: 1, end: 4 };
+        assert_eq!(cat_dense(&[0, 1, 1], beyond, both), err("row", 3));
         let cat_cat = |i: &[i32], j: &[i32], rows| {
             sandwich_cat_cat::<f64, false>(i, j, 2, 2, &d, rows, false, false).map(|_| ())
         };
@@ -732,6 +814,7 @@ mod tests {
             cat_cat(&[0, 1, 1], &[0, 1, 1], Indices::Listed(&[3])),
             err("row", 3)
         );
+        assert_eq!(cat_cat(&[0, 1, 1], &[0, 1, 1], beyond), err("row", 3));
         // nothing to compute: no check of the categories
         assert!(cat_cat(&[0, 9, 1], &[0, 1, 1], Indices::Listed(&[])).is_ok());
     }

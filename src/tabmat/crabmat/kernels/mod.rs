@@ -40,7 +40,6 @@ pub mod dense;
 pub mod sparse;
 pub mod split;
 
-use std::borrow::Cow;
 use std::convert::Infallible;
 use std::ops::{Add, AddAssign, Mul, Range, Sub};
 
@@ -644,19 +643,6 @@ impl<'a> Indices<'a> {
                     *dst = lane[i.as_usize()] - center.at(i.as_usize());
                 }
             }
-        }
-    }
-
-    /// The indices as a slice, for the kernels whose loops walk one: the
-    /// list itself, or the range written out (it must fit `i32`, like any
-    /// listed index).
-    pub fn as_slice(self) -> Cow<'a, [i32]> {
-        match self {
-            Indices::Range { start, end } => {
-                let end = i32::try_from(end).expect("the axis fits an i32 index");
-                Cow::Owned((start as i32..end).collect())
-            }
-            Indices::Listed(idx) => Cow::Borrowed(idx),
         }
     }
 
