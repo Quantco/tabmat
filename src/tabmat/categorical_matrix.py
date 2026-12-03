@@ -190,7 +190,6 @@ from .util import (
     check_transpose_matvec_out_shape,
     prepare_vector,
     set_up_rows_or_cols,
-    setup_restrictions,
 )
 
 if importlib.util.find_spec("pandas"):
@@ -749,7 +748,11 @@ class CategoricalMatrix(MatrixBase):
         dense_center: np.ndarray | None = None,
     ) -> np.ndarray:
         # dense_center (one value per column of other) centers other in the kernel.
-        rows, R_cols = setup_restrictions((self.shape[0], other.shape[1]), rows, R_cols)
+        # None selects all rows or columns.
+        if rows is not None:
+            rows = set_up_rows_or_cols(rows, self.shape[0])
+        if R_cols is not None:
+            R_cols = set_up_rows_or_cols(R_cols, other.shape[1])
 
         res = sandwich_cat_dense(
             self.indices,
@@ -779,7 +782,8 @@ class CategoricalMatrix(MatrixBase):
 
         i_indices = self.indices
         j_indices = other.indices
-        rows = set_up_rows_or_cols(rows, self.shape[0])
+        if rows is not None:
+            rows = set_up_rows_or_cols(rows, self.shape[0])
 
         res = sandwich_cat_cat(
             i_indices,

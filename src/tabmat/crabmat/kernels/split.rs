@@ -22,7 +22,9 @@
 //! memory traffic in the parallel, bandwidth-bound case. The categories are
 //! checked row by row, as they are read.
 
-use super::{category_column, checked_chunks, row_partials, Centered, Float, IndexError};
+use ndarray::Array2;
+
+use super::{category_column, checked_chunks, row_partials, Centered, Float, IndexError, Indices};
 
 // ---------------------------------------------------------------------------
 // sandwich_cat_dense: cat.T @ diag(d) @ (mat_j - center)[:, j_cols]
@@ -58,23 +60,36 @@ unsafe fn add_row<F: Float, const CENTERED: bool>(
     }
 }
 
-/// `out[cat[k], :] += d[k] * (mat_j - center)[k, j_cols]` over the rows `k`
-/// in `rows`, for `mat_j` any strided view with an optional per-column
-/// center. `out` is `i_ncol x len(j_cols)`, row-major and zeroed; `j_cols`
-/// has been checked against the columns of `mat_j`, `rows` is checked chunk
-/// by chunk and the categories row by row.
+/// `cat[rows].T @ diag(d[rows]) @ (mat_j - center)[rows, j_cols]`, an
+/// `i_ncol x len(j_cols)` matrix, for the categorical matrix with the row
+/// categories `indices` and `i_ncol` columns, and `mat_j` any strided view
+/// with an optional per-column center: `out[cat[k], :] += d[k] * (mat_j -
+/// center)[k, j_cols]` over the rows `k` in `rows`. `d` and `mat_j` have an
+/// entry per row of `indices`. An index or category outside its axis is an
+/// error: `j_cols` is checked up front, `rows` chunk by chunk and the
+/// categories row by row. All rows are walked as a list of them.
 pub fn sandwich_cat_dense<F: Float, const MAY_SKIP: bool>(
     mat_j: Centered<'_, F>,
     indices: &[i32],
+    i_ncol: usize,
     d: &[F],
-    rows: &[i32],
-    j_cols: &[i32],
+    rows: Indices<'_>,
+    j_cols: Indices<'_>,
     drop_first: bool,
-    out: &mut [F],
-) -> Result<(), IndexError> {
+) -> Result<Array2<F>, IndexError> {
+    assert_eq!(d.len(), indices.len(), "d has an entry per row");
+    assert_eq!(mat_j.nrows(), indices.len(), "mat_j has a row per row");
+    j_cols.check(mat_j.ncols(), "column")?;
+    let mut result = Array2::from_elem((i_ncol, j_cols.len()), F::default());
+    if rows.len() == 0 || j_cols.len() == 0 || i_ncol == 0 {
+        return Ok(result);
+    }
+    let (rows, j_cols) = (rows.as_slice(), j_cols.as_slice());
+    let (rows, j_cols) = (&rows[..], &j_cols[..]);
+    let out = result.as_slice_mut().expect("standard layout");
     let nj = j_cols.len();
     let n_rows = indices.len().min(d.len()).min(mat_j.nrows());
-    let n_cats = out.len() / nj.max(1);
+    let n_cats = i_ncol;
     let centered = mat_j.center.is_some();
     let mu = mat_j.center.unwrap_or(&[]);
     let category = IndexError::new("category", n_cats);
@@ -84,8 +99,8 @@ pub fn sandwich_cat_dense<F: Float, const MAY_SKIP: bool>(
                 let k = k as usize;
                 // SAFETY (all unchecked loads in this loop): the chunk of
                 // `rows` was just checked against the lengths of `indices`
-                // and `d` and the rows of `mat_j`; `j_cols` was checked by
-                // the caller, and `mu` has an entry per column of `mat_j`.
+                // and `d` and the rows of `mat_j`; `j_cols` was checked
+                // above, and `mu` has an entry per column of `mat_j`.
                 let (index, dk) = unsafe { (*indices.get_unchecked(k), *d.get_unchecked(k)) };
                 let Some(i) = category_column::<MAY_SKIP>(index, drop_first) else {
                     continue;
@@ -102,29 +117,46 @@ pub fn sandwich_cat_dense<F: Float, const MAY_SKIP: bool>(
             }
         }
         Ok(())
-    })
+    })?;
+    Ok(result)
 }
 
 // ---------------------------------------------------------------------------
 // sandwich_cat_cat: cat_i.T @ diag(d) @ cat_j
 // ---------------------------------------------------------------------------
 
-/// `out[cat_i[k], cat_j[k]] += d[k]` over the rows `k` in `rows`. `out` is
-/// `i_ncol x j_ncol`, row-major and zeroed; the categories are checked in
-/// the loop.
+/// `cat_i[rows].T @ diag(d[rows]) @ cat_j[rows]`, an `i_ncol x j_ncol`
+/// matrix, for the categorical matrices with the row categories `i_indices`
+/// and `j_indices`: `out[cat_i[k], cat_j[k]] += d[k]` over the rows `k` in
+/// `rows`. `j_indices` and `d` have an entry per row of `i_indices`. An index
+/// or category outside its axis is an error: `rows` is checked chunk by
+/// chunk and the categories in the loop. All rows are walked as a list of
+/// them.
 #[allow(clippy::too_many_arguments)]
 pub fn sandwich_cat_cat<F: Float, const MAY_SKIP: bool>(
     i_indices: &[i32],
     j_indices: &[i32],
-    d: &[F],
-    rows: &[i32],
+    i_ncol: usize,
     j_ncol: usize,
+    d: &[F],
+    rows: Indices<'_>,
     i_drop_first: bool,
     j_drop_first: bool,
-    out: &mut [F],
-) -> Result<(), IndexError> {
+) -> Result<Array2<F>, IndexError> {
+    assert_eq!(
+        j_indices.len(),
+        i_indices.len(),
+        "j_indices has an entry per row"
+    );
+    assert_eq!(d.len(), i_indices.len(), "d has an entry per row");
+    let mut result = Array2::from_elem((i_ncol, j_ncol), F::default());
+    if rows.len() == 0 || i_ncol == 0 || j_ncol == 0 {
+        return Ok(result);
+    }
+    let rows = rows.as_slice();
+    let rows = &rows[..];
+    let out = result.as_slice_mut().expect("standard layout");
     let n_rows = i_indices.len().min(j_indices.len()).min(d.len());
-    let i_ncol = out.len() / j_ncol.max(1);
     let i_cat = IndexError::new("category", i_ncol);
     let j_cat = IndexError::new("category", j_ncol);
     row_partials(rows.len(), out, move |r, out| {
@@ -158,7 +190,8 @@ pub fn sandwich_cat_cat<F: Float, const MAY_SKIP: bool>(
             }
         }
         Ok(())
-    })
+    })?;
+    Ok(result)
 }
 
 // ---------------------------------------------------------------------------
@@ -207,7 +240,6 @@ mod tests {
 
     use ndarray::Array2;
 
-    use super::super::check_indices;
     use super::super::testing::{assert_close, with_threads, Rng, THREADS};
     use super::*;
 
@@ -249,7 +281,9 @@ mod tests {
                 let all_j: Vec<i32> = (0..nd as i32).collect();
                 let sub_j = rng.subset(nd);
                 for (rows, j_cols) in [(&all_rows, &all_j), (&sub_rows, &sub_j)] {
-                    check_indices(j_cols, nd, "column").unwrap();
+                    // all rows and columns as `None`, as Python passes them
+                    let row_sel = Indices::unordered((rows.len() != n).then_some(rows), n);
+                    let j_sel = Indices::ordered((j_cols.len() != nd).then_some(j_cols), nd);
                     // cat x cat reference
                     let mut exp_cc = vec![0.0; i_ncol * j_ncol];
                     for &k in rows {
@@ -262,20 +296,18 @@ mod tests {
                     for threads in THREADS {
                         let mut first = None;
                         for _ in 0..2 {
-                            let mut out = vec![0.0; i_ncol * j_ncol];
-                            with_threads(threads, || {
+                            let out = with_threads(threads, || {
                                 if drop == 1 {
                                     sandwich_cat_cat::<f64, true>(
-                                        &i_idx, &j_idx, &d, rows, j_ncol, true, true, &mut out,
+                                        &i_idx, &j_idx, i_ncol, j_ncol, &d, row_sel, true, true,
                                     )
-                                    .unwrap()
                                 } else {
                                     sandwich_cat_cat::<f64, false>(
-                                        &i_idx, &j_idx, &d, rows, j_ncol, false, false, &mut out,
+                                        &i_idx, &j_idx, i_ncol, j_ncol, &d, row_sel, false, false,
                                     )
-                                    .unwrap()
                                 }
                             });
+                            let out = out.unwrap().into_raw_vec_and_offset().0;
                             assert_close(&out, &exp_cc, 1e-12, "cat_cat");
                             match &first {
                                 None => first = Some(out),
@@ -305,20 +337,18 @@ mod tests {
                             for threads in THREADS {
                                 let mut first = None;
                                 for _ in 0..2 {
-                                    let mut out = vec![0.0; i_ncol * nj];
-                                    with_threads(threads, || {
+                                    let out = with_threads(threads, || {
                                         if drop == 1 {
                                             sandwich_cat_dense::<f64, true>(
-                                                op, &i_idx, &d, rows, j_cols, true, &mut out,
+                                                op, &i_idx, i_ncol, &d, row_sel, j_sel, true,
                                             )
-                                            .unwrap()
                                         } else {
                                             sandwich_cat_dense::<f64, false>(
-                                                op, &i_idx, &d, rows, j_cols, false, &mut out,
+                                                op, &i_idx, i_ncol, &d, row_sel, j_sel, false,
                                             )
-                                            .unwrap()
                                         }
                                     });
+                                    let out = out.unwrap().into_raw_vec_and_offset().0;
                                     assert_close(&out, &exp, 1e-12, &format!("cat_dense {name}"));
                                     match &first {
                                         None => first = Some(out),
@@ -341,61 +371,37 @@ mod tests {
             center: None,
         };
         let d = [1.0; 3];
-        let mut out = vec![0.0; 4];
-        assert!(sandwich_cat_dense::<f64, false>(
-            op,
-            &[0, 1, 1],
-            &d,
-            &[0, 5],
-            &[0, 1],
-            false,
-            &mut out
-        )
-        .is_err());
-        assert!(sandwich_cat_dense::<f64, false>(
-            op,
-            &[0, 1, 7],
-            &d,
-            &[0, 1, 2],
-            &[0, 1],
-            false,
-            &mut out
-        )
-        .is_err());
-        assert!(sandwich_cat_cat::<f64, false>(
-            &[0, 1, 1],
-            &[0, 9, 1],
-            &d,
-            &[0, 1, 2],
-            2,
-            false,
-            false,
-            &mut out
-        )
-        .is_err());
+        let all = Indices::all(3);
+        let both = Indices::all(2);
+        let err = |what, len| Err(IndexError::new(what, len));
+        let cat_dense = |indices: &[i32], rows, j_cols| {
+            sandwich_cat_dense::<f64, false>(op, indices, 2, &d, rows, j_cols, false).map(|_| ())
+        };
+        assert_eq!(
+            cat_dense(&[0, 1, 1], Indices::Listed(&[0, 5]), both),
+            err("row", 3)
+        );
+        assert_eq!(
+            cat_dense(&[0, 1, 1], Indices::Listed(&[-1]), both),
+            err("row", 3)
+        );
+        assert_eq!(
+            cat_dense(&[0, 1, 1], all, Indices::Listed(&[2])),
+            err("column", 2)
+        );
+        assert_eq!(cat_dense(&[0, 1, 7], all, both), err("category", 2));
+        let cat_cat = |i: &[i32], j: &[i32], rows| {
+            sandwich_cat_cat::<f64, false>(i, j, 2, 2, &d, rows, false, false).map(|_| ())
+        };
+        assert_eq!(cat_cat(&[0, 1, 1], &[0, 9, 1], all), err("category", 2));
         // j out of range although i * j_ncol + j is inside the result
-        assert!(sandwich_cat_cat::<f64, false>(
-            &[0, 0, 0],
-            &[0, 2, 0],
-            &d,
-            &[0, 1, 2],
-            2,
-            false,
-            false,
-            &mut out
-        )
-        .is_err());
-        assert!(sandwich_cat_cat::<f64, false>(
-            &[0, 1, 1],
-            &[0, 1, 1],
-            &d,
-            &[3],
-            2,
-            false,
-            false,
-            &mut out
-        )
-        .is_err());
+        assert_eq!(cat_cat(&[0, 0, 0], &[0, 2, 0], all), err("category", 2));
+        assert_eq!(
+            cat_cat(&[0, 1, 1], &[0, 1, 1], Indices::Listed(&[3])),
+            err("row", 3)
+        );
+        // nothing to compute: no check of the categories
+        assert!(cat_cat(&[0, 9, 1], &[0, 1, 1], Indices::Listed(&[])).is_ok());
     }
 
     #[test]

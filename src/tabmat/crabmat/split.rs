@@ -5,36 +5,25 @@
 //! `indices` with the `drop_first`/`has_missings` flags of
 //! `tabmat.crabmat.categorical`.
 
-use numpy::ndarray::Array2;
-use numpy::{
-    IntoPyArray, PyArray1, PyArray2, PyReadonlyArray1, PyReadonlyArray2, PyUntypedArrayMethods,
-};
+use numpy::{IntoPyArray, PyArray1, PyReadonlyArray2, PyUntypedArrayMethods};
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 
-use crate::boundary::{for_float, ro_slice, vector, with_may_skip, Arg};
+use crate::boundary::{exact_vector, for_float, ro_slice, vector, with_may_skip, Arg};
 use crate::kernels::split as kernels;
-use crate::kernels::{check_indices, Centered};
-
-/// A new 2-d array of the given shape from its row-major data.
-fn into_array2<'py, F: numpy::Element>(
-    py: Python<'py>,
-    shape: (usize, usize),
-    data: Vec<F>,
-) -> Bound<'py, PyArray2<F>> {
-    Array2::from_shape_vec(shape, data)
-        .expect("shape matches length")
-        .into_pyarray(py)
-}
+use crate::kernels::{Centered, Indices};
 
 /// `cat[rows].T @ diag(d[rows]) @ (mat_j - dense_center)[rows, j_cols]` as a
 /// new `(i_ncol, len(j_cols))` array of the dtype of `mat_j`, for a
 /// categorical matrix with the row categories `i_indices` and `i_ncol`
-/// columns. `mat_j` is read in place whatever its layout; `dense_center` is
-/// an optional vector with one entry per column of `mat_j` (`None` means no
-/// centering).
+/// columns.
+///
+/// `mat_j` is read in place whatever its layout; `d` must have its dtype.
+/// `rows=None` and `j_cols=None` select all rows and columns; an array that
+/// lists every row also counts as all rows. `dense_center` is an optional
+/// vector with one entry per column of `mat_j` (`None` means no centering).
 #[pyfunction]
-#[pyo3(signature = (i_indices, i_ncol, d, mat_j, rows, j_cols, drop_first = false, has_missings = false, dense_center = None))]
+#[pyo3(signature = (i_indices, i_ncol, d, mat_j, rows = None, j_cols = None, drop_first = false, has_missings = false, dense_center = None))]
 #[allow(clippy::too_many_arguments)]
 fn sandwich_cat_dense<'py>(
     py: Python<'py>,
@@ -42,42 +31,43 @@ fn sandwich_cat_dense<'py>(
     i_ncol: usize,
     d: &Bound<'py, PyAny>,
     mat_j: &Bound<'py, PyAny>,
-    rows: Arg<'py, i32>,
-    j_cols: Arg<'py, i32>,
+    rows: Option<Arg<'py, i32>>,
+    j_cols: Option<Arg<'py, i32>>,
     drop_first: bool,
     has_missings: bool,
     dense_center: Option<&Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let indices = ro_slice(&i_indices);
-    let rows = ro_slice(&rows);
-    let j_cols = ro_slice(&j_cols);
+    let n = indices.len();
+    let rows = rows.as_ref().map(|r| ro_slice(r));
+    let j_cols = j_cols.as_ref().map(|c| ro_slice(c));
     let may_skip = drop_first || has_missings;
     for_float!(mat_j, "mat_j", F => {
         let mat_j = mat_j.extract::<PyReadonlyArray2<F>>()?;
-        let d = d.extract::<Arg<'py, F>>()?;
-        let d = ro_slice(&d);
-        let center = dense_center
-            .map(|c| vector::<F>(c, mat_j.shape()[1], "dense_center"))
-            .transpose()?;
-        let nj = j_cols.len();
-        let mut out = vec![F::default(); i_ncol * nj];
-        if !d.is_empty() && !rows.is_empty() && nj > 0 && i_ncol > 0 {
-            check_indices(&j_cols, mat_j.shape()[1], "column")?;
-            let center = center.as_ref().map(|c| ro_slice(c));
-            let mat_j = Centered { x: mat_j.as_array(), center: center.as_deref() };
-            py.detach(|| {
-                with_may_skip!(may_skip, MAY_SKIP => kernels::sandwich_cat_dense::<F, MAY_SKIP>(mat_j, &indices, &d, &rows, &j_cols, drop_first, &mut out))
-            })?;
+        let m = mat_j.shape()[1];
+        if mat_j.shape()[0] != n {
+            return Err(PyValueError::new_err("mat_j must have one row per entry of i_indices"));
         }
-        Ok(into_array2(py, (i_ncol, nj), out).into_any())
+        let d = exact_vector::<F>(d, n, "d")?;
+        let center = dense_center.map(|c| vector::<F>(c, m, "dense_center")).transpose()?;
+        let (d, center) = (ro_slice(&d), center.as_ref().map(|c| ro_slice(c)));
+        let rows = Indices::unordered(rows.as_deref(), n);
+        let j_cols = Indices::ordered(j_cols.as_deref(), m);
+        let mat_j = Centered { x: mat_j.as_array(), center: center.as_deref() };
+        let out = py.detach(|| {
+            with_may_skip!(may_skip, MAY_SKIP => kernels::sandwich_cat_dense::<F, MAY_SKIP>(mat_j, &indices, i_ncol, &d, rows, j_cols, drop_first))
+        })?;
+        Ok(out.into_pyarray(py).into_any())
     })
 }
 
 /// `cat_i[rows].T @ diag(d[rows]) @ cat_j[rows]` as a new `(i_ncol, j_ncol)`
 /// array of the dtype of `d`, for categorical matrices with the row
 /// categories `i_indices` and `j_indices`.
+///
+/// `rows=None` selects all rows, and so does an array that lists every row.
 #[pyfunction]
-#[pyo3(signature = (i_indices, j_indices, i_ncol, j_ncol, d, rows, i_drop_first = false, j_drop_first = false, i_has_missings = false, j_has_missings = false))]
+#[pyo3(signature = (i_indices, j_indices, i_ncol, j_ncol, d, rows = None, i_drop_first = false, j_drop_first = false, i_has_missings = false, j_has_missings = false))]
 #[allow(clippy::too_many_arguments)]
 fn sandwich_cat_cat<'py>(
     py: Python<'py>,
@@ -86,7 +76,7 @@ fn sandwich_cat_cat<'py>(
     i_ncol: usize,
     j_ncol: usize,
     d: &Bound<'py, PyAny>,
-    rows: Arg<'py, i32>,
+    rows: Option<Arg<'py, i32>>,
     i_drop_first: bool,
     j_drop_first: bool,
     i_has_missings: bool,
@@ -94,18 +84,22 @@ fn sandwich_cat_cat<'py>(
 ) -> PyResult<Bound<'py, PyAny>> {
     let i_indices = ro_slice(&i_indices);
     let j_indices = ro_slice(&j_indices);
-    let rows = ro_slice(&rows);
+    let n = i_indices.len();
+    if j_indices.len() != n {
+        return Err(PyValueError::new_err(
+            "i_indices and j_indices must have the same length",
+        ));
+    }
+    let rows = rows.as_ref().map(|r| ro_slice(r));
+    let rows = Indices::unordered(rows.as_deref(), n);
     let may_skip = i_drop_first || j_drop_first || i_has_missings || j_has_missings;
     for_float!(d, "d", F => {
-        let d = d.extract::<PyReadonlyArray1<F>>()?;
+        let d = exact_vector::<F>(d, n, "d")?;
         let d = ro_slice(&d);
-        let mut out = vec![F::default(); i_ncol * j_ncol];
-        if !rows.is_empty() && !out.is_empty() {
-            py.detach(|| {
-                with_may_skip!(may_skip, MAY_SKIP => kernels::sandwich_cat_cat::<F, MAY_SKIP>(&i_indices, &j_indices, &d, &rows, j_ncol, i_drop_first, j_drop_first, &mut out))
-            })?;
-        }
-        Ok(into_array2(py, (i_ncol, j_ncol), out).into_any())
+        let out = py.detach(|| {
+            with_may_skip!(may_skip, MAY_SKIP => kernels::sandwich_cat_cat::<F, MAY_SKIP>(&i_indices, &j_indices, i_ncol, j_ncol, &d, rows, i_drop_first, j_drop_first))
+        })?;
+        Ok(out.into_pyarray(py).into_any())
     })
 }
 
