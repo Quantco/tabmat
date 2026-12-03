@@ -262,8 +262,8 @@ def test_dense_product_promotes_like_numpy(transpose, restrict, centered, with_o
 @pytest.mark.parametrize("out_kind", ["F", "C", "strided", "other_dtype"])
 def test_dense_product_adds_to_out_of_any_layout(transpose, n_vectors, out_kind):
     # A centered product goes through the kernels for a 1-D and a 2-D vector.
-    # They add to ``out`` in place whatever its layout, and to a buffer that
-    # is then added to ``out`` when its dtype is not the matrix's.
+    # They add to `out` in place whatever its layout, and to a buffer that
+    # is then added to `out` when its dtype is not the matrix's.
     rng = np.random.default_rng(4)
     n, m = 50, 6
     X = rng.standard_normal((n, m)).astype(np.float32)
