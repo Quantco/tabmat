@@ -2,17 +2,16 @@ import numpy as np
 from scipy import sparse as sps
 
 from .crabmat.sparse import (
-    csc_rmatvec,
-    csc_rmatvec_unrestricted,
     csr_dense_sandwich,
-    csr_matvec,
-    csr_matvec_unrestricted,
     sparse_sandwich,
     transpose_square_dot_weights,
 )
+from .crabmat.sparse import matvec as sparse_matvec
+from .crabmat.sparse import transpose_matvec as sparse_transpose_matvec
 from .matrix_base import MatrixBase
 from .util import (
     _check_indexer,
+    as_columns,
     check_matvec_dimensions,
     check_matvec_out_shape,
     check_sandwich_compatible,
@@ -272,38 +271,62 @@ class SparseMatrix(MatrixBase):
         vec = prepare_vector(vec)
         check_matvec_dimensions(self, vec, transpose)
 
+        # NOTE: We assume that rows and cols are unique. All rows in any order
+        # give the same result, but the order of cols is the output order of
+        # transpose_matvec, so only the identity counts as unrestricted.
         unrestricted_rows = rows is None or len(rows) == self.shape[0]
-        unrestricted_cols = cols is None or len(cols) == self.shape[1]
-        if unrestricted_rows and unrestricted_cols and vec.ndim == 1:
-            if transpose:
-                return csc_rmatvec_unrestricted(self.array_csc, vec, out)
+        unrestricted_cols = cols is None or np.array_equal(
+            cols, np.arange(self.shape[1])
+        )
+
+        if vec.dtype != self.dtype:
+            # The kernels compute in the dtype of the matrix and take a vector
+            # of that dtype. Any other vector goes through scipy, which
+            # promotes.
+            if unrestricted_rows and unrestricted_cols:
+                subset, vec_part = self._array, vec
             else:
-                return csr_matvec_unrestricted(self.array_csr, vec, out)
+                all_rows, all_cols = setup_restrictions(self.shape, rows, cols)
+                subset = self._array[np.ix_(all_rows, all_cols)]
+                vec_part = vec[all_rows] if transpose else vec[all_cols]
+            res = subset.T @ vec_part if transpose else subset @ vec_part
+            if out is None:
+                return res
+            if transpose and not unrestricted_cols:
+                out[set_up_rows_or_cols(cols, self.shape[1])] += res
+            else:
+                # Note that matvec currently always uses all rows.
+                out += res
+            return out
 
-        matrix_matvec = lambda x, v: sps.csc_matrix.dot(x, v)
+        kernel_rows = None if rows is None else set_up_rows_or_cols(rows, self.shape[0])
+        kernel_cols = (
+            None if unrestricted_cols else set_up_rows_or_cols(cols, self.shape[1])
+        )
         if transpose:
-            matrix_matvec = lambda x, v: sps.csr_matrix.dot(x.T, v)
-
-        rows, cols = setup_restrictions(self.shape, rows, cols, dtype=self.idx_dtype)
-        if transpose:
-            fast_fnc = lambda v: csc_rmatvec(self.array_csc, v, rows, cols)
+            fast_fnc, X = sparse_transpose_matvec, self.array_csc
         else:
-            fast_fnc = lambda v: csr_matvec(self.array_csr, v, rows, cols)
-        if vec.ndim == 1:
-            res = fast_fnc(vec)
-        elif vec.ndim == 2 and vec.shape[1] == 1:
-            res = fast_fnc(np.ascontiguousarray(vec[:, 0]))[:, None]
-        else:
-            res = matrix_matvec(
-                self[np.ix_(rows, cols)]._array, vec[rows] if transpose else vec[cols]
+            fast_fnc, X = sparse_matvec, self.array_csr
+        # The kernels add to an array with an entry per row (matvec) or per
+        # column (transpose_matvec) of the matrix: `out` itself if it is
+        # one, a new one otherwise. One call per column of `vec`; a 1-D
+        # `vec` is one column.
+        axis_len = self.shape[1] if transpose else self.shape[0]
+        shape = (axis_len, *vec.shape[1:])
+        in_place = out is not None and out.dtype == self.dtype and out.shape == shape
+        target = out if in_place else np.zeros(shape, self.dtype, order="F")
+        vec_columns, target_columns = as_columns(vec), as_columns(target)
+        for k in range(vec_columns.shape[1]):
+            fast_fnc(
+                X, vec_columns[:, k], target_columns[:, k], kernel_rows, kernel_cols
             )
-        if out is None:
-            return res
-        if transpose:
-            out[cols] += res
-        else:
-            out[rows] += res
-        return out
+        if out is not None:
+            if not in_place:
+                out += target
+            return out
+        # Without `out`, the result has the selected entries only.
+        selected = kernel_cols if transpose else kernel_rows
+        return target if selected is None else target[selected]
 
     def matvec(
         self, vec, cols: np.ndarray | None = None, out: np.ndarray | None = None

@@ -19,7 +19,7 @@ use crate::boundary::{
     exact_vector, for_float, for_index, ro_slice, rw_array, vector, with_rw_slice, Arg, PyFloat,
 };
 use crate::kernels::sparse::{self as kernels, Compressed};
-use crate::kernels::{check_indices, Centered, Index, Indices};
+use crate::kernels::{Centered, Index, Indices};
 
 /// The arrays of a scipy compressed sparse matrix, borrowed from Python.
 struct SparseArrays<'py, I: Index + numpy::Element, F: PyFloat> {
@@ -197,160 +197,85 @@ fn csr_dense_sandwich<'py>(
 // Matrix-vector products
 // ---------------------------------------------------------------------------
 
-/// Which product the matrix-vector functions compute.
-#[derive(Clone, Copy)]
-enum MatVec {
-    /// `X @ v` for `X` in CSR format: one output per row.
-    Csr,
-    /// `XT.T @ v` for `XT` in CSC format: one output per column.
-    Csc,
-}
-
-/// Shared implementation of `csr_matvec_unrestricted` and
-/// `csc_rmatvec_unrestricted`: accumulates into `out` if it is given (and
-/// returns it), otherwise into a new zeroed array.
-fn matvec_unrestricted<'py>(
-    py: Python<'py>,
+/// `out[rows] += x[rows, cols] @ v[cols]`, in place, for `x` in CSR format.
+///
+/// `out` has one entry per row of `x` and its dtype, `v` one entry per
+/// column and the same dtype; the entries of `out` for rows not in `rows`
+/// are left as they are. `rows=None` and `cols=None` select all rows and
+/// columns; an array that lists every column also counts as all of them,
+/// since the columns are summed over.
+#[pyfunction]
+#[pyo3(signature = (x, v, out, rows = None, cols = None))]
+fn matvec<'py>(
     x: &Bound<'py, PyAny>,
     v: &Bound<'py, PyAny>,
-    out: Option<&Bound<'py, PyAny>>,
-    which: MatVec,
-) -> PyResult<Bound<'py, PyAny>> {
-    for_float!(&data_of(x)?, "X.data", F => for_index!(&indices_of(x)?, "X.indices", I => {
-        let v = v.extract::<Arg<'py, F>>()?;
-        let x = SparseArrays::<I, F>::extract(x, "X")?;
-        let (n_rows, n_cols) = x.shape;
-        let (n_major, n_minor) = match which {
-            MatVec::Csr => (n_rows, n_cols),
-            MatVec::Csc => (n_cols, n_rows),
-        };
-        let x = x.slices();
-        let x = x.compressed(n_major, n_minor);
-        let v = ro_slice(&v);
-        if v.len() < n_minor {
+    out: &Bound<'py, PyAny>,
+    rows: Option<Arg<'py, i32>>,
+    cols: Option<Arg<'py, i32>>,
+) -> PyResult<()> {
+    for_float!(&data_of(x)?, "x.data", F => for_index!(&indices_of(x)?, "x.indices", I => {
+        product::<I, F>(x, v, out, rows, cols, false)
+    }))
+}
+
+/// `out[cols] += x[rows, cols].T @ v[rows]`, in place, for `x` in CSC
+/// format: `out` has one entry per column of `x`, and the same conventions
+/// as `matvec` apply, with the rows summed over.
+#[pyfunction]
+#[pyo3(signature = (x, v, out, rows = None, cols = None))]
+fn transpose_matvec<'py>(
+    x: &Bound<'py, PyAny>,
+    v: &Bound<'py, PyAny>,
+    out: &Bound<'py, PyAny>,
+    rows: Option<Arg<'py, i32>>,
+    cols: Option<Arg<'py, i32>>,
+) -> PyResult<()> {
+    for_float!(&data_of(x)?, "x.data", F => for_index!(&indices_of(x)?, "x.indices", I => {
+        product::<I, F>(x, v, out, rows, cols, true)
+    }))
+}
+
+/// `matvec` or, with `transpose`, `transpose_matvec`.
+fn product<'py, I: Index + numpy::Element, F: PyFloat>(
+    x: &Bound<'py, PyAny>,
+    v: &Bound<'py, PyAny>,
+    out: &Bound<'py, PyAny>,
+    rows: Option<Arg<'py, i32>>,
+    cols: Option<Arg<'py, i32>>,
+    transpose: bool,
+) -> PyResult<()> {
+    let py = x.py();
+    let x = SparseArrays::<I, F>::extract(x, "x")?;
+    let (n, m) = x.shape;
+    let (v_len, out_len) = if transpose { (n, m) } else { (m, n) };
+    let v = exact_vector::<F>(v, v_len, "v")?;
+    let v = ro_slice(&v);
+    let x = x.slices();
+    let rows = rows.as_ref().map(|r| ro_slice(r));
+    let cols = cols.as_ref().map(|c| ro_slice(c));
+    // The axis that is summed over is unordered; along the other one the
+    // list says where the result goes.
+    let (rows, cols) = (rows.as_deref(), cols.as_deref());
+    let (rows, cols) = if transpose {
+        (Indices::unordered(rows, n), Indices::ordered(cols, m))
+    } else {
+        (Indices::ordered(rows, n), Indices::unordered(cols, m))
+    };
+    let mut out = rw_array::<F>(out, "out")?;
+    with_rw_slice(&mut out, |out| {
+        if out.len() != out_len {
             return Err(PyValueError::new_err(format!(
-                "v must have at least {n_minor} entries"
+                "out must have length {out_len}, got {}.",
+                out.len()
             )));
         }
-        let kernel = |out: &mut [F]| -> PyResult<()> {
-            if out.len() > n_major {
-                return Err(PyValueError::new_err(format!(
-                    "out must have at most {n_major} entries"
-                )));
-            }
-            py.detach(|| kernels::matvec::<I, F, false>(x, &v, &[], &[], out))?;
-            Ok(())
-        };
-        match out {
-            None => {
-                let mut out = vec![F::default(); n_major];
-                kernel(&mut out)?;
-                Ok(out.into_pyarray(py).into_any())
-            }
-            Some(out) => {
-                let mut out_arr = rw_array::<F>(out, "out")?;
-                with_rw_slice(&mut out_arr, kernel)?;
-                Ok(out.clone())
-            }
+        if transpose {
+            py.detach(|| kernels::transpose_matvec(x.csc(), &v, rows, cols, out))?;
+        } else {
+            py.detach(|| kernels::matvec(x.csr(), &v, rows, cols, out))?;
         }
-    }))
-}
-
-/// `out += X @ v` for `X` in CSR format, into `out` if it is given (it is
-/// returned) and a new zeroed array of the dtype of `X` otherwise.
-#[pyfunction]
-#[pyo3(signature = (X, v, out = None))]
-#[allow(non_snake_case)]
-fn csr_matvec_unrestricted<'py>(
-    py: Python<'py>,
-    X: &Bound<'py, PyAny>,
-    v: &Bound<'py, PyAny>,
-    out: Option<&Bound<'py, PyAny>>,
-) -> PyResult<Bound<'py, PyAny>> {
-    matvec_unrestricted(py, X, v, out, MatVec::Csr)
-}
-
-/// `out += XT.T @ v` for `XT` in CSC format, into `out` if it is given (it
-/// is returned) and a new zeroed array of the dtype of `XT` otherwise.
-#[pyfunction]
-#[pyo3(signature = (XT, v, out = None))]
-#[allow(non_snake_case)]
-fn csc_rmatvec_unrestricted<'py>(
-    py: Python<'py>,
-    XT: &Bound<'py, PyAny>,
-    v: &Bound<'py, PyAny>,
-    out: Option<&Bound<'py, PyAny>>,
-) -> PyResult<Bound<'py, PyAny>> {
-    matvec_unrestricted(py, XT, v, out, MatVec::Csc)
-}
-
-/// Shared implementation of `csr_matvec` and `csc_rmatvec`: a new array
-/// with one entry per selected row (CSR) or column (CSC).
-fn matvec_restricted<'py>(
-    py: Python<'py>,
-    x: &Bound<'py, PyAny>,
-    v: &Bound<'py, PyAny>,
-    rows: &Bound<'py, PyAny>,
-    cols: &Bound<'py, PyAny>,
-    which: MatVec,
-) -> PyResult<Bound<'py, PyAny>> {
-    for_float!(&data_of(x)?, "X.data", F => for_index!(&indices_of(x)?, "X.indices", I => {
-        let v = v.extract::<Arg<'py, F>>()?;
-        let rows = rows.extract::<Arg<'py, i32>>()?;
-        let cols = cols.extract::<Arg<'py, i32>>()?;
-        let x = SparseArrays::<I, F>::extract(x, "X")?;
-        let (n_rows, n_cols) = x.shape;
-        let v = ro_slice(&v);
-        let rows = ro_slice(&rows);
-        let cols = ro_slice(&cols);
-        check_indices(&rows, n_rows, "row")?;
-        check_indices(&cols, n_cols, "column")?;
-        let out = match which {
-            MatVec::Csr => {
-                let x = x.slices();
-                let col_included = kernels::included_mask(Indices::Listed(&cols), n_cols);
-                let mut out = vec![F::default(); rows.len()];
-                py.detach(|| kernels::matvec::<I, F, true>(x.csr(), &v, &rows, &col_included, &mut out))?;
-                out
-            }
-            MatVec::Csc => {
-                let x = x.slices();
-                let row_included = kernels::included_mask(Indices::Listed(&rows), n_rows);
-                let mut out = vec![F::default(); cols.len()];
-                py.detach(|| kernels::matvec::<I, F, true>(x.csc(), &v, &cols, &row_included, &mut out))?;
-                out
-            }
-        };
-        Ok(out.into_pyarray(py).into_any())
-    }))
-}
-
-/// `X[rows, cols] @ v[cols]` for `X` in CSR format, as a new array of
-/// `len(rows)` entries.
-#[pyfunction]
-#[allow(non_snake_case)]
-fn csr_matvec<'py>(
-    py: Python<'py>,
-    X: &Bound<'py, PyAny>,
-    v: &Bound<'py, PyAny>,
-    rows: &Bound<'py, PyAny>,
-    cols: &Bound<'py, PyAny>,
-) -> PyResult<Bound<'py, PyAny>> {
-    matvec_restricted(py, X, v, rows, cols, MatVec::Csr)
-}
-
-/// `XT[rows, cols].T @ v[rows]` for `XT` in CSC format, as a new array of
-/// `len(cols)` entries.
-#[pyfunction]
-#[allow(non_snake_case)]
-fn csc_rmatvec<'py>(
-    py: Python<'py>,
-    XT: &Bound<'py, PyAny>,
-    v: &Bound<'py, PyAny>,
-    rows: &Bound<'py, PyAny>,
-    cols: &Bound<'py, PyAny>,
-) -> PyResult<Bound<'py, PyAny>> {
-    matvec_restricted(py, XT, v, rows, cols, MatVec::Csc)
+        Ok(())
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -393,10 +318,8 @@ fn transpose_square_dot_weights<'py>(
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(sparse_sandwich, m)?)?;
     m.add_function(wrap_pyfunction!(csr_dense_sandwich, m)?)?;
-    m.add_function(wrap_pyfunction!(csr_matvec_unrestricted, m)?)?;
-    m.add_function(wrap_pyfunction!(csr_matvec, m)?)?;
-    m.add_function(wrap_pyfunction!(csc_rmatvec_unrestricted, m)?)?;
-    m.add_function(wrap_pyfunction!(csc_rmatvec, m)?)?;
+    m.add_function(wrap_pyfunction!(matvec, m)?)?;
+    m.add_function(wrap_pyfunction!(transpose_matvec, m)?)?;
     m.add_function(wrap_pyfunction!(transpose_square_dot_weights, m)?)?;
     Ok(())
 }

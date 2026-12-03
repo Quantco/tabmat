@@ -170,7 +170,7 @@ fn position_map(sel: Indices<'_>, len: usize) -> Vec<u32> {
 
 /// Indicator of the entries of `sel` out of `len`; `sel` has been checked
 /// against `len`.
-pub fn included_mask(sel: Indices<'_>, len: usize) -> Vec<bool> {
+fn included_mask(sel: Indices<'_>, len: usize) -> Vec<bool> {
     let mut mask = vec![false; len];
     match sel {
         Indices::Range { start, end } => mask[start..end].fill(true),
@@ -432,22 +432,97 @@ pub fn csr_dense_sandwich<I: Index, F: SimdFloat>(
 // Matrix-vector products
 // ---------------------------------------------------------------------------
 
+/// `out[rows] += X[rows, cols] @ v[cols]` for `x` the CSR representation
+/// of `X`: `out` has an entry per row and `v` per column. The entries of
+/// `out` that are not selected are left as they are. An index outside `X`,
+/// or a malformed `x`, is an error.
+pub fn matvec<I: Index, F: Float>(
+    x: Compressed<'_, I, F>,
+    v: &[F],
+    rows: Indices<'_>,
+    cols: Indices<'_>,
+    out: &mut [F],
+) -> Result<(), IndexError> {
+    rows.check(x.n_major, "row")?;
+    cols.check(x.n_minor, "column")?;
+    product(x, v, rows, cols, out)
+}
+
+/// `out[cols] += X[rows, cols].T @ v[rows]` for `x` the CSC representation
+/// of `X`: `out` has an entry per column and `v` per row, and the same
+/// conventions as for [`matvec`] apply.
+pub fn transpose_matvec<I: Index, F: Float>(
+    x: Compressed<'_, I, F>,
+    v: &[F],
+    rows: Indices<'_>,
+    cols: Indices<'_>,
+    out: &mut [F],
+) -> Result<(), IndexError> {
+    rows.check(x.n_minor, "row")?;
+    cols.check(x.n_major, "column")?;
+    product(x, v, cols, rows, out)
+}
+
+/// `out[major] += x[major, minor] @ v[minor]` over the compressed rows or
+/// columns `major` of `x` (`out` has an entry per compressed row or column,
+/// `v` per entry of the other axis), with the selections checked.
+///
+/// The minor axis is restricted with a mask, built for all of it as for a
+/// list of all of it. All of the major axis, or a range of it, is added to
+/// `out` directly; a list cannot be, as it is not known to be free of
+/// duplicates, so its products go to a buffer with an entry per listed
+/// index, which is then added to `out` one entry after the other.
+fn product<I: Index, F: Float>(
+    x: Compressed<'_, I, F>,
+    v: &[F],
+    major: Indices<'_>,
+    minor: Indices<'_>,
+    out: &mut [F],
+) -> Result<(), IndexError> {
+    assert_eq!(v.len(), x.n_minor, "v has an entry per minor index of x");
+    assert_eq!(
+        out.len(),
+        x.n_major,
+        "out has an entry per major index of x"
+    );
+    x.check()?;
+    let whole = |sel: Indices<'_>, len: usize| matches!(sel, Indices::Range { start: 0, end } if end == len);
+    if whole(major, x.n_major) && whole(minor, x.n_minor) {
+        return accumulate::<I, F, false>(x, v, &[], &[], out);
+    }
+    let included = included_mask(minor, x.n_minor);
+    let listed = major.as_slice();
+    match major {
+        Indices::Range { start, end } => {
+            accumulate::<I, F, true>(x, v, &listed, &included, &mut out[start..end])
+        }
+        Indices::Listed(_) => {
+            let mut selected = vec![F::default(); listed.len()];
+            accumulate::<I, F, true>(x, v, &listed, &included, &mut selected)?;
+            for (&p, value) in listed.iter().zip(selected) {
+                out[p.as_usize()] += value;
+            }
+            Ok(())
+        }
+    }
+}
+
 /// `out[p] += x[major[p], :] . v` over the entries of each compressed row
-/// (CSR: `X @ v`) or column (CSC: `XT.T @ v`), restricted to the minor
-/// indices flagged in `included`. Without `RESTRICTED` all compressed rows
-/// (in order) and all entries take part and `major` and `included` are
-/// unused, so that the unrestricted products compile to the plain loop.
-/// `major` has been checked against the compressed dimension; the stored
-/// indices are checked against `v` (and `included`) in the loop, the O(1)
-/// structure of `x` up front and the order of `indptr` row by row.
-pub fn matvec<I: Index, F: Float, const RESTRICTED: bool>(
+/// (CSR: `X @ v`) or column (CSC: `X.T @ v`), restricted to the minor
+/// indices flagged in `included`: the loop of [`product`]. Without
+/// `RESTRICTED` all compressed rows (in order) and all entries take part and
+/// `major` and `included` are unused, so that the unrestricted products
+/// compile to the plain loop. `major` has been checked against the
+/// compressed dimension and `x` against its structure; the stored indices
+/// are checked against `v` (and `included`) in the loop, and the order of
+/// `indptr` row by row.
+fn accumulate<I: Index, F: Float, const RESTRICTED: bool>(
     x: Compressed<'_, I, F>,
     v: &[F],
     major: &[i32],
     included: &[bool],
     out: &mut [F],
 ) -> Result<(), IndexError> {
-    x.check()?;
     // `v` and `included` sliced to one length, so that the bounds check of
     // `v.get` covers `included` too; `included` is unused (and left empty)
     // without `RESTRICTED`.
@@ -687,9 +762,7 @@ mod tests {
                     }
                 }
             }
-            // matvecs
-            let row_included = included_mask(Indices::Listed(rows), n);
-            let col_included = included_mask(Indices::Listed(cols), m);
+            // matvecs, adding to an `out` of ones at the selection
             let exp_csr: Vec<f64> = rows
                 .iter()
                 .map(|&i| {
@@ -706,15 +779,26 @@ mod tests {
                         .sum()
                 })
                 .collect();
+            let (mut exp_r, mut exp_c) = (vec![1.0; n], vec![1.0; m]);
+            for (&i, e) in rows.iter().zip(&exp_csr) {
+                exp_r[i.as_usize()] += e;
+            }
+            for (&j, e) in cols.iter().zip(&exp_csc) {
+                exp_c[j.as_usize()] += e;
+            }
+            let (row_out, col_out) = (
+                Indices::ordered(selection(rows, n), n),
+                Indices::ordered(selection(cols, m), m),
+            );
             for threads in THREADS {
-                let mut out_r = vec![0.0; rows.len()];
-                let mut out_c = vec![0.0; cols.len()];
+                let mut out_r = vec![1.0; n];
+                let mut out_c = vec![1.0; m];
                 with_threads(threads, || {
-                    matvec::<I, f64, true>(at, &v_cols, rows, &col_included, &mut out_r).unwrap();
-                    matvec::<I, f64, true>(a, &v_rows, cols, &row_included, &mut out_c).unwrap();
+                    matvec(at, &v_cols, row_out, col_sel, &mut out_r).unwrap();
+                    transpose_matvec(a, &v_rows, row_sel, col_out, &mut out_c).unwrap();
                 });
-                assert_close(&out_r, &exp_csr, 1e-12, "csr_matvec");
-                assert_close(&out_c, &exp_csc, 1e-12, "csc_rmatvec");
+                assert_close(&out_r, &exp_r, 1e-12, "matvec");
+                assert_close(&out_c, &exp_c, 1e-12, "transpose_matvec");
             }
         }
         // unrestricted matvecs and tsdw
@@ -732,8 +816,9 @@ mod tests {
             let mut out_c = vec![0.0; m];
             let mut out_t = vec![0.0; m];
             with_threads(threads, || {
-                matvec::<I, f64, false>(at, &v_cols, &[], &[], &mut out_r).unwrap();
-                matvec::<I, f64, false>(a, &v_rows, &[], &[], &mut out_c).unwrap();
+                let (all_r, all_c) = (Indices::all(n), Indices::all(m));
+                matvec(at, &v_cols, all_r, all_c, &mut out_r).unwrap();
+                transpose_matvec(a, &v_rows, all_r, all_c, &mut out_c).unwrap();
                 transpose_square_dot_weights(a, &d, &mut out_t).unwrap();
             });
             let exp_r1: Vec<f64> = exp_csr.iter().map(|x| x + 1.0).collect();
@@ -753,6 +838,47 @@ mod tests {
             run_all::<i64>(&mut rng, &sp, n, m, &sp.csr, &sp.csc);
             run_all::<i32>(&mut rng, &sp, n, m, &csr32, &csc32);
         }
+    }
+
+    #[test]
+    fn products_add_to_out_at_the_selection() {
+        // [[1, 2], [0, 3], [4, 0]] in CSR, and its CSC
+        let csr = Compressed {
+            data: &[1.0, 2.0, 3.0, 4.0],
+            indices: &[0i32, 1, 1, 0],
+            indptr: &[0i32, 2, 3, 4],
+            n_major: 3,
+            n_minor: 2,
+        };
+        let csc = Compressed {
+            data: &[1.0, 4.0, 2.0, 3.0],
+            indices: &[0i32, 2, 0, 1],
+            indptr: &[0i32, 2, 4],
+            n_major: 2,
+            n_minor: 3,
+        };
+        let (v2, v3) = ([1.0, 10.0], [1.0, 10.0, 100.0]);
+        // a listed row twice adds twice, in any order
+        let mut out = [0.5; 3];
+        matvec(
+            csr,
+            &v2,
+            Indices::Listed(&[2, 0, 2]),
+            Indices::all(2),
+            &mut out,
+        )
+        .unwrap();
+        assert_eq!(out, [0.5 + 21.0, 0.5, 0.5 + 8.0]);
+        // a part of the rows, only the second column
+        let mut out = [0.5; 3];
+        let part = Indices::Range { start: 1, end: 3 };
+        matvec(csr, &v2, part, Indices::Listed(&[1]), &mut out).unwrap();
+        assert_eq!(out, [0.5, 0.5 + 30.0, 0.5]);
+        // the columns in reverse, the last two rows
+        let mut out = [0.5; 2];
+        let rows = Indices::Listed(&[1, 2]);
+        transpose_matvec(csc, &v3, rows, Indices::Listed(&[1, 0]), &mut out).unwrap();
+        assert_eq!(out, [0.5 + 400.0, 0.5 + 30.0]);
     }
 
     #[test]
@@ -819,19 +945,19 @@ mod tests {
         assert!(sandwich(good, good, &d, all, all).is_ok());
         assert!(csr_dense_sandwich(good, b, &d, all, all, one).is_ok());
         for bad in [too_long, beyond, negative, decreasing, stored] {
+            let all_major = Indices::all(bad.n_major);
             if bad.n_major == 2 {
                 assert!(sandwich(bad, good, &d, all, all).is_err());
                 assert!(sandwich(good, bad, &d, all, all).is_err());
                 assert!(csr_dense_sandwich(bad, b, &d, all, all, one).is_err());
             }
             let mut out = vec![0.0; bad.n_major];
-            assert!(matvec::<i32, f64, false>(bad, &d, &[], &[], &mut out).is_err());
+            assert!(matvec(bad, &d, all_major, all, &mut out).is_err());
+            assert!(matvec(bad, &d, Indices::Listed(&[1]), all, &mut out).is_err());
+            assert!(transpose_matvec(bad, &d, all, all_major, &mut out).is_err());
             assert!(transpose_square_dot_weights(bad, &d, &mut out).is_err());
         }
-        assert_eq!(
-            matvec::<i32, f64, false>(decreasing, &d, &[], &[], &mut out),
-            err("indptr", 1)
-        );
+        assert_eq!(matvec(decreasing, &d, all, all, &mut out), err("indptr", 1));
         assert_eq!(
             sandwich(good, good, &d, Indices::Listed(&[2]), all).map(|_| ()),
             err("row", 2)

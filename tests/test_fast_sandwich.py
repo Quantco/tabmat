@@ -5,7 +5,7 @@ import scipy.sparse
 from scipy.sparse import csc_matrix
 
 from tabmat import CategoricalMatrix, DenseMatrix, SparseMatrix, SplitMatrix
-from tabmat.crabmat import dense
+from tabmat.crabmat import dense, sparse
 from tabmat.crabmat.dense import sandwich as dense_sandwich
 from tabmat.crabmat.sparse import sparse_sandwich
 
@@ -306,6 +306,95 @@ def test_dense_kernels_reject_a_vector_of_another_dtype():
         dense.transpose_matvec(X, np.ones(4), np.zeros(3, dtype=np.float32))
     with pytest.raises(TypeError, match="dtype of the matrix"):
         dense_sandwich(X, np.ones(4))
+
+
+@pytest.mark.parametrize("transpose", [False, True], ids=["matvec", "transpose_matvec"])
+@pytest.mark.parametrize("vec_dtype", [np.float32, np.float64, np.int64])
+@pytest.mark.parametrize("n_vectors", [None, 1, 3])
+@pytest.mark.parametrize("restrict", [False, True])
+def test_sparse_product_promotes_like_scipy(transpose, vec_dtype, n_vectors, restrict):
+    # A vector of the matrix's dtype goes through the kernels, one column at
+    # a time; any other through scipy, which promotes.
+    rng = np.random.default_rng(6)
+    n, m = 60, 7
+    A = sp.sparse.random(n, m, density=0.3, format="csc", random_state=rng)
+    A = A.astype(np.float32)
+    mat = SparseMatrix(A)
+    rows = np.arange(1, n, 2) if restrict and transpose else None
+    cols = np.array([5, 0, 3]) if restrict else None
+    length = n if transpose else m
+    shape = (length,) if n_vectors is None else (length, n_vectors)
+    v = (rng.standard_normal(shape) * 4).astype(vec_dtype)
+
+    if transpose:
+        res = mat.transpose_matvec(v, rows, cols)
+    else:
+        res = mat.matvec(v, cols)
+
+    r = np.arange(n) if rows is None else rows
+    c = np.arange(m) if cols is None else cols
+    subset = A[np.ix_(r, c)]
+    expected = subset.T @ v[r] if transpose else subset @ v[c]
+    assert res.dtype == expected.dtype
+    assert res.shape == expected.shape
+    np.testing.assert_allclose(res, expected, rtol=1e-5, atol=1e-5)
+
+
+@pytest.mark.parametrize("transpose", [False, True], ids=["matvec", "transpose_matvec"])
+@pytest.mark.parametrize("n_vectors", [None, 3])
+@pytest.mark.parametrize("out_kind", ["F", "C", "strided", "other_dtype"])
+def test_sparse_product_adds_to_out_of_any_layout(transpose, n_vectors, out_kind):
+    rng = np.random.default_rng(8)
+    n, m = 50, 6
+    A = sp.sparse.random(n, m, density=0.4, format="csc", random_state=rng)
+    A = A.astype(np.float32)
+    mat = SparseMatrix(A)
+    cols = np.array([4, 0, 3])
+    rows = np.arange(0, n, 3) if transpose else None
+    length, axis = (n, m) if transpose else (m, n)
+    shape = (length,) if n_vectors is None else (length, n_vectors)
+    v = rng.standard_normal(shape).astype(np.float32)
+    out_shape = (axis,) + shape[1:]
+    if out_kind == "strided":
+        out = rng.standard_normal((2 * axis,) + shape[1:]).astype(np.float32)[::2]
+    else:
+        other = out_kind == "other_dtype"
+        dtype, order = (np.float64, "F") if other else (np.float32, out_kind)
+        out = np.array(rng.standard_normal(out_shape), dtype=dtype, order=order)
+    before = out.astype(np.float64)
+
+    if transpose:
+        res = mat.transpose_matvec(v, rows, cols, out)
+    else:
+        res = mat.matvec(v, cols, out)
+
+    dense_A = A.toarray().astype(np.float64)
+    expected = before.copy()
+    if transpose:
+        expected[cols] += dense_A[np.ix_(rows, cols)].T @ v.astype(np.float64)[rows]
+    else:
+        expected += dense_A[:, cols] @ v.astype(np.float64)[cols]
+    assert res is out
+    np.testing.assert_allclose(out, expected, rtol=1e-5, atol=1e-5)
+
+
+def test_sparse_transpose_matvec_follows_the_order_of_all_cols():
+    rng = np.random.default_rng(9)
+    A = sp.sparse.random(40, 5, density=0.5, format="csc", random_state=rng)
+    mat = SparseMatrix(A)
+    cols = np.array([3, 1, 4, 0, 2])
+    v = rng.standard_normal(40)
+    np.testing.assert_allclose(mat.transpose_matvec(v, cols=cols), (A.T @ v)[cols])
+
+
+def test_sparse_kernels_reject_a_vector_of_another_dtype():
+    X = sp.sparse.random(4, 3, density=0.5, format="csr", dtype=np.float32)
+    with pytest.raises(TypeError, match="dtype of the matrix"):
+        sparse.matvec(X, np.ones(3), np.zeros(4, dtype=np.float32))
+    with pytest.raises(TypeError, match="dtype of the matrix"):
+        sparse.transpose_matvec(X.tocsc(), np.ones(4), np.zeros(3, dtype=np.float32))
+    with pytest.raises(TypeError, match="dtype of the matrix"):
+        sparse_sandwich(X.tocsc(), X, np.ones(4))
 
 
 def test_centered_kernels_zero_center_match_uncentered():
