@@ -9,7 +9,7 @@ from .crabmat.sparse import weighted_square_sums
 from .matrix_base import MatrixBase
 from .util import (
     _check_indexer,
-    as_columns,
+    add_products_by_column,
     check_matvec_dimensions,
     check_matvec_out_shape,
     check_sandwich_compatible,
@@ -194,10 +194,6 @@ class SparseMatrix(MatrixBase):
         check_sandwich_compatible(self, d)
         # None selects everything. NOTE: We assume that rows are unique: the
         # kernel takes any array that lists all of them as no restriction.
-        if rows is not None:
-            rows = set_up_rows_or_cols(rows, self.shape[0])
-        if cols is not None:
-            cols = set_up_rows_or_cols(cols, self.shape[1])
         return sparse_sandwich(self, self.array_csr, d, rows, cols)
 
     def _cross_sandwich(
@@ -248,12 +244,6 @@ class SparseMatrix(MatrixBase):
                 np.float64 or np.float32. This matrix is of type {self.dtype},
                 B is of type {B.dtype}, while d is of type {d.dtype}."""
             )
-        if rows is not None:
-            rows = set_up_rows_or_cols(rows, self.shape[0])
-        if L_cols is not None:
-            L_cols = set_up_rows_or_cols(L_cols, self.shape[1])
-        if R_cols is not None:
-            R_cols = set_up_rows_or_cols(R_cols, B.shape[1])
         return sparse_dense_sandwich(
             self.array_csr, B, d, rows, L_cols, R_cols, B_center=B_center
         )
@@ -269,18 +259,18 @@ class SparseMatrix(MatrixBase):
         vec = prepare_vector(vec)
         check_matvec_dimensions(self, vec, transpose)
 
-        # NOTE: We assume that rows and cols are unique. All rows in any order
-        # give the same result, but the order of cols is the output order of
-        # transpose_matvec, so only the identity counts as unrestricted.
-        unrestricted_rows = rows is None or len(rows) == self.shape[0]
-        unrestricted_cols = cols is None or np.array_equal(
-            cols, np.arange(self.shape[1])
-        )
-
         if vec.dtype != self.dtype:
             # The kernels compute in the dtype of the matrix and take a vector
             # of that dtype. Any other vector goes through scipy, which
             # promotes.
+            # NOTE: We assume that rows and cols are unique. All rows in any
+            # order give the same result, but the order of cols is the output
+            # order of transpose_matvec, so only the identity counts as
+            # unrestricted.
+            unrestricted_rows = rows is None or len(rows) == self.shape[0]
+            unrestricted_cols = cols is None or np.array_equal(
+                cols, np.arange(self.shape[1])
+            )
             if unrestricted_rows and unrestricted_cols:
                 subset, vec_part = self._array, vec
             else:
@@ -297,34 +287,21 @@ class SparseMatrix(MatrixBase):
                 out += res
             return out
 
-        kernel_rows = None if rows is None else set_up_rows_or_cols(rows, self.shape[0])
-        kernel_cols = (
-            None if unrestricted_cols else set_up_rows_or_cols(cols, self.shape[1])
-        )
+        # The kernels take the selections as they are (None for all); a
+        # list of every entry of the axis that is summed over counts as all
+        # of them too.
         if transpose:
             fast_fnc, X = sparse_transpose_matvec, self.array_csc
         else:
             fast_fnc, X = sparse_matvec, self.array_csr
-        # The kernels add to an array with an entry per row (matvec) or per
-        # column (transpose_matvec) of the matrix: `out` itself if it is
-        # one, a new one otherwise. One call per column of `vec`; a 1-D
-        # `vec` is one column.
-        axis_len = self.shape[1] if transpose else self.shape[0]
-        shape = (axis_len, *vec.shape[1:])
-        in_place = out is not None and out.dtype == self.dtype and out.shape == shape
-        target = out if in_place else np.zeros(shape, self.dtype, order="F")
-        vec_columns, target_columns = as_columns(vec), as_columns(target)
-        for k in range(vec_columns.shape[1]):
-            fast_fnc(
-                X, vec_columns[:, k], target_columns[:, k], kernel_rows, kernel_cols
-            )
-        if out is not None:
-            if not in_place:
-                out += target
-            return out
-        # Without `out`, the result has the selected entries only.
-        selected = kernel_cols if transpose else kernel_rows
-        return target if selected is None else target[selected]
+        return add_products_by_column(
+            lambda v, target: fast_fnc(X, v, target, rows, cols),
+            vec,
+            out,
+            self.shape[1] if transpose else self.shape[0],
+            self.dtype,
+            cols if transpose else rows,
+        )
 
     def matvec(
         self, vec, cols: np.ndarray | None = None, out: np.ndarray | None = None
