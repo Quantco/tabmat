@@ -40,8 +40,8 @@ use pulp::{Arch, Simd, WithSimd};
 use rayon::prelude::*;
 
 use super::{
-    axpy, check_indices, mirror_lower_triangle, partial_sums, Blocks, Centered, Float, Index,
-    IndexError, Indices, SimdFloat,
+    add_at, axpy, check_indices, mirror_lower_triangle, partial_sums, Blocks, Centered, Float,
+    Index, IndexError, Indices, SimdFloat,
 };
 
 /// Rows of `A` and `B` per block of [`sandwich_dense`].
@@ -168,21 +168,6 @@ fn position_map(sel: Indices<'_>, len: usize) -> Vec<u32> {
     map
 }
 
-/// Indicator of the entries of `sel` out of `len`; `sel` has been checked
-/// against `len`.
-fn included_mask(sel: Indices<'_>, len: usize) -> Vec<bool> {
-    let mut mask = vec![false; len];
-    match sel {
-        Indices::Range { start, end } => mask[start..end].fill(true),
-        Indices::Listed(idx) => {
-            for &i in idx {
-                mask[i.as_usize()] = true;
-            }
-        }
-    }
-    mask
-}
-
 // ---------------------------------------------------------------------------
 // sandwich: A.T @ diag(d) @ A
 // ---------------------------------------------------------------------------
@@ -226,7 +211,7 @@ pub fn sandwich<I: Index, F: Float>(
     }
     a.check_stored()?;
     at.check_stored()?;
-    let row_included = included_mask(rows, n);
+    let row_included = rows.mask(n);
     let col_map = position_map(cols, n_cols);
     let cols = cols.as_slice();
     let out = result.as_slice_mut().expect("standard layout");
@@ -467,11 +452,9 @@ pub fn transpose_matvec<I: Index, F: Float>(
 /// columns `major` of `x` (`out` has an entry per compressed row or column,
 /// `v` per entry of the other axis), with the selections checked.
 ///
-/// The minor axis is restricted with a mask, built for all of it as for a
-/// list of all of it. All of the major axis, or a range of it, is added to
-/// `out` directly; a list cannot be, as it is not known to be free of
-/// duplicates, so its products go to a buffer with an entry per listed
-/// index, which is then added to `out` one entry after the other.
+/// The minor axis is restricted with a mask ([`Indices::mask`]), built for
+/// all of it as for a list of all of it, and the products are added to the
+/// entries of `out` that `major` names ([`add_at`]).
 fn product<I: Index, F: Float>(
     x: Compressed<'_, I, F>,
     v: &[F],
@@ -486,25 +469,14 @@ fn product<I: Index, F: Float>(
         "out has an entry per major index of x"
     );
     x.check()?;
-    let whole = |sel: Indices<'_>, len: usize| matches!(sel, Indices::Range { start: 0, end } if end == len);
-    if whole(major, x.n_major) && whole(minor, x.n_minor) {
+    if major.is_all(x.n_major) && minor.is_all(x.n_minor) {
         return accumulate::<I, F, false>(x, v, &[], &[], out);
     }
-    let included = included_mask(minor, x.n_minor);
+    let included = minor.mask(x.n_minor);
     let listed = major.as_slice();
-    match major {
-        Indices::Range { start, end } => {
-            accumulate::<I, F, true>(x, v, &listed, &included, &mut out[start..end])
-        }
-        Indices::Listed(_) => {
-            let mut selected = vec![F::default(); listed.len()];
-            accumulate::<I, F, true>(x, v, &listed, &included, &mut selected)?;
-            for (&p, value) in listed.iter().zip(selected) {
-                out[p.as_usize()] += value;
-            }
-            Ok(())
-        }
-    }
+    add_at(major, out, |out| {
+        accumulate::<I, F, true>(x, v, &listed, &included, out)
+    })
 }
 
 /// `out[p] += x[major[p], :] . v` over the entries of each compressed row
