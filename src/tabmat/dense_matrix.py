@@ -10,6 +10,7 @@ from .crabmat.dense import weighted_square_sums
 from .matrix_base import MatrixBase
 from .util import (
     _check_indexer,
+    add_products_by_column,
     check_matvec_dimensions,
     check_matvec_out_shape,
     check_sandwich_compatible,
@@ -18,11 +19,6 @@ from .util import (
     set_up_rows_or_cols,
     setup_restrictions,
 )
-
-
-def _as_columns(a: np.ndarray) -> np.ndarray:
-    """A 1-D array as a view with one column, a 2-D array as it is."""
-    return a[:, np.newaxis] if a.ndim == 1 else a
 
 
 class DenseMatrix(MatrixBase):
@@ -291,38 +287,18 @@ class DenseMatrix(MatrixBase):
             # restricted. They take an array of every row as all rows, so
             # only the identity of the columns, whose order is the output
             # order of transpose_matvec, needs to be passed as None.
-            kernel_rows = rows
             kernel_cols = None if unrestricted_cols else cols
             fast_fnc = dense_transpose_matvec if transpose else dense_matvec
-            # The kernels add to an array with an entry per row (matvec) or
-            # per column (transpose_matvec) of the matrix: ``out`` itself if
-            # it is one, a new one otherwise. One call per column of ``vec``;
-            # a 1-D ``vec`` is one column.
-            axis_len = self.shape[1] if transpose else self.shape[0]
-            shape = (axis_len, *vec.shape[1:])
-            in_place = (
-                out is not None and out.dtype == self.dtype and out.shape == shape
+            return add_products_by_column(
+                lambda v, target: fast_fnc(
+                    self._array, v, target, rows, kernel_cols, center=center
+                ),
+                vec,
+                out,
+                self.shape[1] if transpose else self.shape[0],
+                self.dtype,
+                kernel_cols if transpose else rows,
             )
-            target = out if in_place else np.zeros(shape, self.dtype, order="F")
-            vec_columns, target_columns = _as_columns(vec), _as_columns(target)
-            for k in range(vec_columns.shape[1]):
-                fast_fnc(
-                    self._array,
-                    vec_columns[:, k],
-                    target_columns[:, k],
-                    kernel_rows,
-                    kernel_cols,
-                    center=center,
-                )
-            if out is not None:
-                if not in_place:
-                    out += target
-                return out
-            # Without ``out``, the result has the selected entries only.
-            selected = kernel_cols if transpose else kernel_rows
-            if selected is None:
-                return target
-            return target[set_up_rows_or_cols(selected, axis_len)]
         else:
             all_rows, all_cols = setup_restrictions(self.shape, rows, cols)
             subset = self._array[np.ix_(all_rows, all_cols)]

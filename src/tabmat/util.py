@@ -29,6 +29,44 @@ def prepare_vector(vec) -> np.ndarray:
     return vec
 
 
+def as_columns(a: np.ndarray) -> np.ndarray:
+    """A 1-D array as a view with one column, a 2-D array as it is."""
+    return a[:, np.newaxis] if a.ndim == 1 else a
+
+
+def add_products_by_column(
+    product, vec: np.ndarray, out: np.ndarray | None, axis_len: int, dtype, selected
+) -> np.ndarray:
+    """Compute a matrix-vector product with a compiled kernel, column by column.
+
+    `product(v, target)` adds the product of the matrix with the 1-D `v` to
+    the 1-D `target`, which has an entry per row (matvec) or per column
+    (transpose_matvec) of the matrix, `axis_len` in all; the kernels leave
+    the entries that are not selected as they are. It is called once per column
+    of `vec` (a 1-D `vec` is one column), on `out` itself if that is an
+    array of this shape and of the `dtype` of the matrix, on a new one
+    otherwise.
+
+    Returns `out` if it is given, else the entries `selected` (`None` for
+    all) of the result.
+    """
+    shape = (axis_len, *vec.shape[1:])
+    if out is not None and out.dtype == dtype and out.shape == shape:
+        target = out
+    else:
+        target = np.zeros(shape, dtype, order="F")
+    vec_columns, target_columns = as_columns(vec), as_columns(target)
+    for k in range(vec_columns.shape[1]):
+        product(vec_columns[:, k], target_columns[:, k])
+    if out is not None:
+        if target is not out:
+            out += target
+        return out
+    if selected is None:
+        return target
+    return target[set_up_rows_or_cols(selected, axis_len)]
+
+
 def setup_restrictions(
     shape: tuple[int, int],
     rows: np.ndarray | None,
