@@ -4,7 +4,6 @@ import pandas as pd
 import pytest
 
 import tabmat as tm
-from tabmat.crabmat.split import _sandwich_cat_cat_limited_rows_cols
 
 
 def test_transpose_matvec_does_not_crash():
@@ -112,38 +111,3 @@ def test_tocsr_does_not_crash_with_drop_first(big_categorical_matrix_drop_first)
     csr = cat_matrix.tocsr()
 
     assert csr.shape == cat_matrix.shape
-
-
-def test_sandwich_cat_cat_limited_rows_cols_does_not_crash(
-    big_categorical_matrix,
-):
-    # Directly exercise the slower _sandwich_cat_cat_limited_rows_cols helper
-    # with read-only indices.
-    n = 797_586
-
-    for n_cat_A, n_cat_B in [(58_059, 2725), (2725, 58_059)]:
-        cat_matrix_A = make_categorical_matrix(n, n_cat_A)
-        cat_matrix_B = make_categorical_matrix(n, n_cat_B)
-        i_indices = cat_matrix_A.indices
-        j_indices = cat_matrix_B.indices
-        n_rows = n
-        i_ncol = cat_matrix_A.shape[1]
-        j_ncol = cat_matrix_B.shape[1]
-
-        d = np.ones(n_rows)
-        rows = np.arange(n_rows, dtype=np.int32)
-        i_cols = np.arange(i_ncol, dtype=np.int32)
-        j_cols = np.arange(j_ncol, dtype=np.int32)
-
-        res = _sandwich_cat_cat_limited_rows_cols(
-            i_indices,
-            j_indices,
-            i_ncol,
-            j_ncol,
-            d,
-            rows,
-            i_cols,
-            j_cols,
-        )
-
-    assert res is not None

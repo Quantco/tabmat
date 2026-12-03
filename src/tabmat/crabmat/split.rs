@@ -109,37 +109,6 @@ fn sandwich_cat_cat<'py>(
     })
 }
 
-/// `cat_i[rows].T @ diag(d[rows]) @ cat_j[rows]` restricted to the columns
-/// `i_cols` and `j_cols`, as a new `(i_ncol, j_ncol)` float64 array. A
-/// single-threaded reference implementation kept for the tests; the
-/// restriction is applied by masking, so the result keeps the full shape.
-#[pyfunction]
-#[allow(clippy::too_many_arguments)]
-fn _sandwich_cat_cat_limited_rows_cols<'py>(
-    py: Python<'py>,
-    i_indices: Arg<'py, i32>,
-    j_indices: Arg<'py, i32>,
-    i_ncol: usize,
-    j_ncol: usize,
-    d: Arg<'py, f64>,
-    rows: Arg<'py, i32>,
-    i_cols: Arg<'py, i32>,
-    j_cols: Arg<'py, i32>,
-) -> PyResult<Bound<'py, PyArray2<f64>>> {
-    let i_indices = ro_slice(&i_indices);
-    let j_indices = ro_slice(&j_indices);
-    let d = ro_slice(&d);
-    let rows = ro_slice(&rows);
-    let i_cols = ro_slice(&i_cols);
-    let j_cols = ro_slice(&j_cols);
-    let out = py.detach(|| {
-        kernels::sandwich_cat_cat_limited_rows_cols(
-            &i_indices, &j_indices, &d, &rows, i_ncol, j_ncol, &i_cols, &j_cols,
-        )
-    })?;
-    Ok(into_array2(py, (i_ncol, j_ncol), out))
-}
-
 /// A list of `int32` arrays, one per sub-matrix of a `SplitMatrix`.
 type ArrayList<'py> = Vec<Bound<'py, PyArray1<i32>>>;
 
@@ -183,7 +152,6 @@ fn is_sorted(a: Arg<'_, i64>) -> bool {
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(sandwich_cat_dense, m)?)?;
     m.add_function(wrap_pyfunction!(sandwich_cat_cat, m)?)?;
-    m.add_function(wrap_pyfunction!(_sandwich_cat_cat_limited_rows_cols, m)?)?;
     m.add_function(wrap_pyfunction!(split_col_subsets, m)?)?;
     m.add_function(wrap_pyfunction!(is_sorted, m)?)?;
     Ok(())

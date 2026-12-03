@@ -161,52 +161,6 @@ pub fn sandwich_cat_cat<F: Float, const MAY_SKIP: bool>(
     })
 }
 
-/// `cat_i[rows].T @ diag(d[rows]) @ cat_j[rows]` restricted to the columns
-/// `i_cols` and `j_cols`: a single-threaded reference implementation kept
-/// for the tests. The restriction is applied by masking, so the result keeps
-/// the full `i_ncol x j_ncol` shape; rows and categories outside the matrix
-/// raise `IndexError`.
-#[allow(clippy::too_many_arguments)]
-pub fn sandwich_cat_cat_limited_rows_cols(
-    i_indices: &[i32],
-    j_indices: &[i32],
-    d: &[f64],
-    rows: &[i32],
-    i_ncol: usize,
-    j_ncol: usize,
-    i_cols: &[i32],
-    j_cols: &[i32],
-) -> Result<Vec<f64>, IndexError> {
-    let mut i_included = vec![false; i_ncol];
-    for &c in i_cols {
-        *i_included
-            .get_mut(c as usize)
-            .ok_or(IndexError::new("column", i_ncol))? = true;
-    }
-    let mut j_included = vec![false; j_ncol];
-    for &c in j_cols {
-        *j_included
-            .get_mut(c as usize)
-            .ok_or(IndexError::new("column", j_ncol))? = true;
-    }
-    let n_rows = i_indices.len().min(j_indices.len()).min(d.len());
-    let mut out = vec![0.0f64; i_ncol * j_ncol];
-    for &k in rows {
-        let k = k as usize;
-        if k >= n_rows {
-            return Err(IndexError::new("row", n_rows));
-        }
-        let i = i_indices[k] as usize;
-        if i_included.get(i).copied().unwrap_or(false) {
-            let j = j_indices[k] as usize;
-            if j_included.get(j).copied().unwrap_or(false) {
-                out[i * j_ncol + j] += d[k];
-            }
-        }
-    }
-    Ok(out)
-}
-
 // ---------------------------------------------------------------------------
 // SplitMatrix column bookkeeping
 // ---------------------------------------------------------------------------
@@ -375,22 +329,6 @@ mod tests {
                         }
                     }
                 }
-                if drop == 0 {
-                    let i_cols = rng.subset(i_ncol);
-                    let j_cols = rng.subset(j_ncol);
-                    let out = sandwich_cat_cat_limited_rows_cols(
-                        &i_idx, &j_idx, &d, &sub_rows, i_ncol, j_ncol, &i_cols, &j_cols,
-                    )
-                    .unwrap();
-                    let mut exp = vec![0.0; i_ncol * j_ncol];
-                    for &k in &sub_rows {
-                        let (i, j) = (i_idx[k as usize] as usize, j_idx[k as usize] as usize);
-                        if i_cols.contains(&(i as i32)) && j_cols.contains(&(j as i32)) {
-                            exp[i * j_ncol + j] += d[k as usize];
-                        }
-                    }
-                    assert_close(&out, &exp, 1e-12, "limited");
-                }
             }
         }
     }
@@ -456,17 +394,6 @@ mod tests {
             false,
             false,
             &mut out
-        )
-        .is_err());
-        assert!(sandwich_cat_cat_limited_rows_cols(
-            &[0, 1],
-            &[0, 1],
-            &[1.0, 1.0],
-            &[0, 1],
-            2,
-            2,
-            &[0, 5],
-            &[0]
         )
         .is_err());
     }
