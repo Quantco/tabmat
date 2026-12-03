@@ -452,9 +452,8 @@ pub fn transpose_matvec<I: Index, F: Float>(
 /// columns `major` of `x` (`out` has an entry per compressed row or column,
 /// `v` per entry of the other axis), with the selections checked.
 ///
-/// The minor axis is restricted with a mask ([`Indices::mask`]), built for
-/// all of it as for a list of all of it, and the products are added to the
-/// entries of `out` that `major` names ([`add_at`]).
+/// The products are added to the entries of `out` that `major` names
+/// ([`add_at`]); a restricted minor axis is a mask ([`Indices::mask`]).
 fn product<I: Index, F: Float>(
     x: Compressed<'_, I, F>,
     v: &[F],
@@ -469,67 +468,85 @@ fn product<I: Index, F: Float>(
         "out has an entry per major index of x"
     );
     x.check()?;
-    if major.is_all(x.n_major) && minor.is_all(x.n_minor) {
-        return accumulate::<I, F, false>(x, v, &[], &[], out);
-    }
-    let included = minor.mask(x.n_minor);
-    let listed = major.as_slice();
-    add_at(major, out, |out| {
-        accumulate::<I, F, true>(x, v, &listed, &included, out)
+    let mask = (!minor.is_all(x.n_minor)).then(|| minor.mask(x.n_minor));
+    add_at(major, out, |out| match &mask {
+        None => accumulate::<I, F, false>(x, v, major, &[], out),
+        Some(mask) => accumulate::<I, F, true>(x, v, major, mask, out),
     })
 }
 
-/// `out[p] += x[major[p], :] . v` over the entries of each compressed row
-/// (CSR: `X @ v`) or column (CSC: `X.T @ v`), restricted to the minor
-/// indices flagged in `included`: the loop of [`product`]. Without
-/// `RESTRICTED` all compressed rows (in order) and all entries take part and
-/// `major` and `included` are unused, so that the unrestricted products
-/// compile to the plain loop. `major` has been checked against the
-/// compressed dimension and `x` against its structure; the stored indices
-/// are checked against `v` (and `included`) in the loop, and the order of
-/// `indptr` row by row.
-fn accumulate<I: Index, F: Float, const RESTRICTED: bool>(
+/// `out[k] += x[major[k], :] . v` over the entries of each compressed row
+/// (CSR: `X @ v`) or column (CSC: `X.T @ v`) that `major` names, split into
+/// parallel tasks: the work of [`product`]. With `MASKED` only the minor
+/// indices flagged in `mask` take part; without it `mask` is unused, so that
+/// a product over the whole minor axis compiles to the loop without the
+/// test. `major` has been checked against the compressed dimension and `x`
+/// against its structure.
+fn accumulate<I: Index, F: Float, const MASKED: bool>(
     x: Compressed<'_, I, F>,
     v: &[F],
-    major: &[i32],
-    included: &[bool],
+    major: Indices<'_>,
+    mask: &[bool],
     out: &mut [F],
 ) -> Result<(), IndexError> {
-    // `v` and `included` sliced to one length, so that the bounds check of
-    // `v.get` covers `included` too; `included` is unused (and left empty)
-    // without `RESTRICTED`.
-    let (v, included) = if RESTRICTED {
-        let n_minor = v.len().min(included.len());
-        (&v[..n_minor], &included[..n_minor])
-    } else {
-        (v, &included[..0])
-    };
-    let minor = IndexError::new("stored", v.len());
-    let indptr = IndexError::new("indptr", x.nnz());
     let task_len = x.task_len();
     out.par_chunks_mut(task_len)
         .enumerate()
         .try_for_each(move |(c, out)| {
-            for (k, o) in out.iter_mut().enumerate() {
-                let p = c * task_len + k;
-                let p = if RESTRICTED { major[p].as_usize() } else { p };
-                let Some((minor_idx, vals)) = x.entries_checked(p) else {
-                    return Err(indptr);
-                };
-                let mut acc = *o;
-                for (&q, &xv) in minor_idx.iter().zip(vals) {
-                    let q = q.as_usize();
-                    let Some(&vq) = v.get(q) else {
-                        return Err(minor);
-                    };
-                    if !RESTRICTED || included[q] {
-                        acc += xv * vq;
-                    }
+            let first = c * task_len;
+            match major.part(first..first + out.len()) {
+                Indices::Range { start, end } => {
+                    add_dots::<I, F, _, MASKED>(x, v, mask, start..end, out)
                 }
-                *o = acc;
+                Indices::Listed(listed) => {
+                    let majors = listed.iter().map(|&p| p.as_usize());
+                    add_dots::<I, F, _, MASKED>(x, v, mask, majors, out)
+                }
             }
-            Ok(())
         })
+}
+
+/// `*o += x[p, :] . v` for every entry `o` of `out` and the compressed row
+/// or column `p` that `majors` yields for it: the loop of [`accumulate`].
+/// The stored indices are checked against `v` (and `mask`) as they are read,
+/// and the order of `indptr` row by row.
+///
+/// Not inlined, so that the loop over a range and the loop over a list are
+/// functions of their own. Left to itself the compiler inlines both into the
+/// task of `accumulate`, where x86-64 reloads loop invariants from the stack
+/// in every row: 1.10x on the matvec of all of a 1M x 50 matrix, at 1 and at
+/// 16 threads.
+#[inline(never)]
+fn add_dots<I: Index, F: Float, M: Iterator<Item = usize>, const MASKED: bool>(
+    x: Compressed<'_, I, F>,
+    v: &[F],
+    mask: &[bool],
+    majors: M,
+    out: &mut [F],
+) -> Result<(), IndexError> {
+    for (o, p) in out.iter_mut().zip(majors) {
+        let Some((minor, vals)) = x.entries_checked(p) else {
+            return Err(IndexError::new("indptr", x.nnz()));
+        };
+        let mut acc = *o;
+        for (&q, &xv) in minor.iter().zip(vals) {
+            let q = q.as_usize();
+            let Some(&vq) = v.get(q) else {
+                return Err(IndexError::new("stored", v.len()));
+            };
+            // `mask[q]` has a bounds check of its own. Cutting `v` and
+            // `mask` to one length in this function, so that the check of
+            // `v.get` covers it, saves 0-7% on x86-64 but costs 1.8-3.5x on
+            // an Apple M-series for a random half of the minor axis: there
+            // the compiler then tests the mask with a branch instead of a
+            // select.
+            if !MASKED || mask[q] {
+                acc += xv * vq;
+            }
+        }
+        *o = acc;
+    }
+    Ok(())
 }
 
 /// `out[j] = sum_i weights[i] * X[i, j]**2` for `x` the CSC representation
