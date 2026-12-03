@@ -7,15 +7,20 @@
 //! The sparse matrices are [`Compressed`]: the `data`, `indices` and
 //! `indptr` arrays of scipy's CSR/CSC formats. Every kernel validates what
 //! it reads: the O(1) part of the structure ([`Compressed::check`]), the row
-//! and column selections ([`Indices`]) and the stored indices. A malformed
-//! matrix is reported like any other index outside its axis, as an
-//! [`IndexError`] naming `indptr` or the `stored` indices. The sandwich
-//! kernels check `indptr` and the stored indices up front (a vectorised
-//! pass, negligible next to their quadratic work) and index without checks
-//! in their inner loops. The matrix-vector products are a single pass over
-//! the nonzeros themselves, where every form of separate validation pass
-//! measured slower than the bounds check of the gather it would remove, so
-//! they check inside the loop.
+//! and column selections ([`Indices`]) up front, and `indptr` and the stored
+//! indices as it reads them: `indptr` per compressed row or column
+//! ([`Compressed::entries_checked`]), a stored index by the bounds check of
+//! the lookup it is used for. A malformed part of a matrix that a call reads
+//! is reported like any other index outside its axis, as an [`IndexError`]
+//! naming `indptr` or the `stored` indices. No kernel makes a separate pass
+//! over the stored entries: in the matrix-vector products every form of it
+//! measured slower than the bounds check it would remove, and in the
+//! sandwiches, which read only the selected columns, two such passes over
+//! `a` and `at` made the sandwich of 10 of 10000 columns 4x slower (0.11
+//! against 0.024 ms on an Apple M-series at 12 threads). Validating each
+//! column or block of rows in one pass right before loading it without
+//! checks was no faster than the checked lookups at 12 and 16 threads, and
+//! slower for a list of rows (one pass per row).
 //!
 //! # `sandwich_dense`
 //!
@@ -38,8 +43,8 @@ use pulp::{Arch, Simd, WithSimd};
 use rayon::prelude::*;
 
 use super::{
-    add_at, axpy, check_indices, mirror_lower_triangle, partial_sums, position_map, Blocks,
-    Centered, Float, Index, IndexError, Indices, SimdFloat, NONE,
+    add_at, axpy, mirror_lower_triangle, position_map, try_partial_sums, Blocks, Centered, Float,
+    Index, IndexError, Indices, SimdFloat, NONE,
 };
 
 /// Rows of `A` and `B` per block of [`sandwich_dense`].
@@ -79,10 +84,7 @@ impl<I: Index, F: Float> Compressed<'_, I, F> {
     /// Checks that `indptr` has `n_major + 1` entries and that `data` and
     /// `indices` hold the `indptr[-1]` nonzeros: the O(1) part of the
     /// structure. Whether `indptr` is non-decreasing is left to
-    /// [`Self::check_monotone`] (a pass over `indptr`, worth it for the
-    /// sandwich kernels) or to [`Self::entries_checked`] (row by row, for
-    /// the single-pass kernels, where the separate pass measured 1.5x
-    /// slower at 12 threads on rows with three nonzeros).
+    /// [`Self::entries_checked`], row by row as the kernels read them.
     pub fn check(&self) -> Result<(), IndexError> {
         if self.indptr.len() != self.n_major + 1 {
             return Err(IndexError::new("indptr", self.indptr.len()));
@@ -93,35 +95,6 @@ impl<I: Index, F: Float> Compressed<'_, I, F> {
             return Err(IndexError::new("indptr", len));
         }
         Ok(())
-    }
-
-    /// Checks (in parallel) that `indptr` is non-decreasing, so that
-    /// [`Self::entries`] cannot fail afterwards.
-    pub fn check_monotone(&self) -> Result<(), IndexError> {
-        let indptr = self.indptr;
-        let monotone = (1..indptr.len())
-            .into_par_iter()
-            .with_min_len(1 << 16)
-            .all(|i| indptr[i - 1] <= indptr[i]);
-        if monotone {
-            Ok(())
-        } else {
-            Err(IndexError::new("indptr", self.nnz()))
-        }
-    }
-
-    /// Checks that the stored indices are entries of the minor axis.
-    pub fn check_stored(&self) -> Result<(), IndexError> {
-        check_indices(&self.indices[..self.nnz()], self.n_minor, "stored")
-    }
-
-    /// The indices and values of compressed row or column `p`, for a matrix
-    /// that passed [`Self::check_monotone`].
-    #[inline(always)]
-    pub fn entries(&self, p: usize) -> (&[I], &[F]) {
-        let start = self.indptr[p].as_usize();
-        let end = self.indptr[p + 1].as_usize();
-        (&self.indices[start..end], &self.data[start..end])
     }
 
     /// The indices and values of compressed row or column `p`, or `None`
@@ -154,7 +127,7 @@ impl<I: Index, F: Float> Compressed<'_, I, F> {
 /// of the same matrix `A` (its indices sorted within each row, as scipy's
 /// `tocsr` leaves them). `d` has an entry per row of `A`. The columns may be
 /// listed in any order and more than once. An index outside `A`, or a
-/// malformed `a` or `at`, is an error.
+/// malformed part of `a` or `at` that the product reads, is an error.
 ///
 /// The work is done for columns in increasing order ([`lower_sandwich`]).
 /// For any other list the sandwich of its distinct columns in increasing
@@ -174,26 +147,22 @@ pub fn sandwich<I: Index, F: Float>(
     assert_eq!(d.len(), n, "d has an entry per row of A");
     a.check()?;
     at.check()?;
-    a.check_monotone()?;
-    at.check_monotone()?;
     rows.check(n, "row")?;
     cols.check(n_cols, "column")?;
     let m = cols.len();
     if m == 0 || rows.len() == 0 {
         return Ok(Array2::from_elem((m, m), F::default()));
     }
-    a.check_stored()?;
-    at.check_stored()?;
     let Indices::Listed(listed) = cols else {
-        return Ok(lower_sandwich(a, at, d, rows, cols));
+        return lower_sandwich(a, at, d, rows, cols);
     };
     if listed.is_sorted_by(|p, q| p < q) {
-        return Ok(lower_sandwich(a, at, d, rows, cols));
+        return lower_sandwich(a, at, d, rows, cols);
     }
     let mut distinct = listed.to_vec();
     distinct.sort_unstable();
     distinct.dedup();
-    let inner = lower_sandwich(a, at, d, rows, Indices::Listed(&distinct));
+    let inner = lower_sandwich(a, at, d, rows, Indices::Listed(&distinct))?;
     let rank: Vec<usize> = listed
         .iter()
         .map(|c| distinct.binary_search(c).expect("a listed column"))
@@ -210,7 +179,7 @@ pub fn sandwich<I: Index, F: Float>(
 }
 
 /// The work of [`sandwich`], for `cols` in strictly increasing order and
-/// everything checked.
+/// the selections checked.
 ///
 /// For every selected column `j` (a row of the result) the entries `A[k, j]`
 /// of that column are walked, and for every selected row `k` the entries
@@ -221,51 +190,73 @@ pub fn sandwich<I: Index, F: Float>(
 /// parallel. The rows are looked up in a mask and the columns in a map from
 /// a column to its position in `cols` (or `NONE`), whether or not the axis
 /// is restricted.
+///
+/// The matrices are validated as they are read: `indptr` per column of `a`
+/// and row of `at`, a row index of `a` by the lookup of its row, a column
+/// index of `at` by the test that ends the walk of a row, which an index
+/// beyond the matrix fails (it is larger than any `j`). The columns up to
+/// `j` index `col_map` cut to `j + 1` entries.
 fn lower_sandwich<I: Index, F: Float>(
     a: Compressed<'_, I, F>,
     at: Compressed<'_, I, F>,
     d: &[F],
     rows: Indices<'_>,
     cols: Indices<'_>,
-) -> Array2<F> {
+) -> Result<Array2<F>, IndexError> {
     let (n, n_cols) = (a.n_minor, a.n_major);
     let m = cols.len();
     let mut result = Array2::from_elem((m, m), F::default());
     let row_included = rows.mask(n);
     let col_map = position_map(cols, n_cols);
+    let (a_indptr, at_indptr) = (
+        IndexError::new("indptr", a.nnz()),
+        IndexError::new("indptr", at.nnz()),
+    );
+    let (row, col) = (
+        IndexError::new("stored", n),
+        IndexError::new("stored", n_cols),
+    );
     let out = result.as_slice_mut().expect("standard layout");
-    out.par_chunks_mut(m).enumerate().for_each(|(cj, out_row)| {
-        let j = cols.get(cj);
-        let (a_rows, a_vals) = a.entries(j);
-        for (&k, &a_val) in a_rows.iter().zip(a_vals) {
-            let k = k.as_usize();
-            // SAFETY: `k` is a checked row index of the matrix, and
-            // `row_included` (built above) and `d` (asserted by `sandwich`)
-            // have an entry per row.
-            if !unsafe { *row_included.get_unchecked(k) } {
-                continue;
-            }
-            let a_val = a_val * unsafe { *d.get_unchecked(k) };
-            let (at_cols, at_vals) = at.entries(k);
-            for (&i, &at_val) in at_cols.iter().zip(at_vals) {
-                let i = i.as_usize();
-                if i > j {
-                    break;
-                }
-                // SAFETY: `i` is a checked column index and `col_map` has an
-                // entry per column (built above).
-                let ci = unsafe { *col_map.get_unchecked(i) };
-                if ci == NONE {
+    out.par_chunks_mut(m)
+        .enumerate()
+        .try_for_each(|(cj, out_row)| {
+            let j = cols.get(cj);
+            let col_map = &col_map[..=j];
+            let (a_rows, a_vals) = a.entries_checked(j).ok_or(a_indptr)?;
+            for (&k, &a_val) in a_rows.iter().zip(a_vals) {
+                let k = k.as_usize();
+                if !*row_included.get(k).ok_or(row)? {
                     continue;
                 }
-                // SAFETY: `position_map` only stores positions below
-                // `cols.len() == m`, the length of `out_row`.
-                unsafe { *out_row.get_unchecked_mut(ci as usize) += at_val * a_val };
+                let a_val = a_val * d[k];
+                let (at_cols, at_vals) = at.entries_checked(k).ok_or(at_indptr)?;
+                for (&i, &at_val) in at_cols.iter().zip(at_vals) {
+                    let i = i.as_usize();
+                    if i > j {
+                        if i >= n_cols {
+                            return Err(col);
+                        }
+                        break;
+                    }
+                    let ci = col_map[i];
+                    if ci == NONE {
+                        continue;
+                    }
+                    // Unchecked: the bounds check keeps the length of
+                    // `out_row` in a register, and x86-64 then reloads the
+                    // row's address from the stack for every entry (19
+                    // instructions per entry instead of 15): 1.12x on the
+                    // sandwich of a 200000 x 1000 matrix at 1 and 16 threads
+                    // on a Xeon 8488C.
+                    // SAFETY: `position_map` stores positions below
+                    // `cols.len() == m`, the length of `out_row`.
+                    unsafe { *out_row.get_unchecked_mut(ci as usize) += at_val * a_val };
+                }
             }
-        }
-    });
+            Ok(())
+        })?;
     mirror_lower_triangle(ArrayViewMut2::from_shape((m, m), out).expect("square"));
-    result
+    Ok(result)
 }
 
 // ---------------------------------------------------------------------------
@@ -335,10 +326,10 @@ struct CsrDenseBlock<'a, I, F> {
 }
 
 impl<I: Index, F: SimdFloat> WithSimd for CsrDenseBlock<'_, I, F> {
-    type Output = ();
+    type Output = Result<(), IndexError>;
 
     #[inline(always)]
-    fn with_simd<S: Simd>(self, simd: S) {
+    fn with_simd<S: Simd>(self, simd: S) -> Self::Output {
         let CsrDenseBlock {
             a,
             rows,
@@ -349,11 +340,13 @@ impl<I: Index, F: SimdFloat> WithSimd for CsrDenseBlock<'_, I, F> {
             cj,
         } = self;
         let jlen = cj.len();
+        let indptr = IndexError::new("indptr", a.nnz());
+        let stored = IndexError::new("stored", acol_map.len());
         for (k, rrow) in r.chunks(DENSE_COL_BLOCK).enumerate().take(rows.len()) {
             let rrow = &rrow[..jlen];
-            let (a_cols, a_vals) = a.entries(rows.get(k));
+            let (a_cols, a_vals) = a.entries_checked(rows.get(k)).ok_or(indptr)?;
             for (&i, &q) in a_cols.iter().zip(a_vals) {
-                let ci = acol_map[i.as_usize()];
+                let ci = *acol_map.get(i.as_usize()).ok_or(stored)?;
                 if ci == NONE {
                     continue;
                 }
@@ -361,6 +354,7 @@ impl<I: Index, F: SimdFloat> WithSimd for CsrDenseBlock<'_, I, F> {
                 axpy(simd, q, rrow, outrow);
             }
         }
+        Ok(())
     }
 }
 
@@ -368,7 +362,8 @@ impl<I: Index, F: SimdFloat> WithSimd for CsrDenseBlock<'_, I, F> {
 /// `len(a_cols) x len(b_cols)` matrix, for `a` in CSR format and `b` any
 /// strided view with an optional center. `b` and `d` have an entry per row
 /// of `A`. The columns of either may be listed in any order and more than
-/// once. An index outside `A` or `B`, or a malformed `a`, is an error.
+/// once. An index outside `A` or `B`, or a malformed part of `a` that the
+/// product reads, is an error.
 ///
 /// The algorithm is described in the module documentation. The columns of
 /// `a` are looked up in a map from a column to its position in `a_cols` (or
@@ -387,7 +382,6 @@ pub fn sandwich_dense<I: Index, F: SimdFloat>(
     assert_eq!(b.nrows(), n, "b has an entry per row of A");
     assert_eq!(d.len(), n, "d has an entry per row of A");
     a.check()?;
-    a.check_monotone()?;
     rows.check(n, "row")?;
     a_cols.check(a.n_minor, "A column")?;
     b_cols.check(b.ncols(), "B column")?;
@@ -395,7 +389,6 @@ pub fn sandwich_dense<I: Index, F: SimdFloat>(
     if rows.len() == 0 || a_cols.len() == 0 || b_cols.len() == 0 || a.nnz() == 0 {
         return Ok(result);
     }
-    a.check_stored()?;
     let acol_map = position_map(a_cols, a.n_minor);
     let acol_map = &acol_map[..];
     let out = result.as_slice_mut().expect("standard layout");
@@ -413,7 +406,7 @@ pub fn sandwich_dense<I: Index, F: SimdFloat>(
     let x_rows = Blocks::new(0..rows.len(), ROW_BLOCK);
     let b_blocks = Blocks::new(0..b_cols.len(), DENSE_COL_BLOCK);
     let n_workers = x_rows.len().min(rayon::current_num_threads()).max(1);
-    partial_sums(n_workers, out, |w, outtemp| {
+    try_partial_sums(n_workers, out, |w, outtemp| {
         let mut panel = vec![F::default(); ROW_BLOCK * DENSE_COL_BLOCK];
         for rk in x_rows.part(w, n_workers).iter() {
             let rows = rows.part(rk);
@@ -435,10 +428,11 @@ pub fn sandwich_dense<I: Index, F: SimdFloat>(
                     outtemp,
                     out_stride,
                     cj,
-                });
+                })?;
             }
         }
-    });
+        Ok(())
+    })?;
     if let Indices::Listed(listed) = a_cols {
         for (p, &col) in listed.iter().enumerate() {
             let last = acol_map[col.as_usize()] as usize;
@@ -1032,8 +1026,6 @@ mod tests {
         assert_eq!(beyond.check(), err("indptr", 2));
         assert_eq!(negative.check(), err("indptr", 2));
         assert_eq!(decreasing.check(), Ok(()));
-        assert_eq!(decreasing.check_monotone(), err("indptr", 1));
-        assert_eq!(stored.check_stored(), err("stored", 2));
 
         let d = [1.0; 2];
         let b = Array2::<f64>::ones((2, 1));
@@ -1060,6 +1052,19 @@ mod tests {
             assert!(weighted_square_sums(bad, &d, &mut out).is_err());
         }
         assert_eq!(matvec(decreasing, &d, all, all, &mut out), err("indptr", 1));
+        let sandwich_err = |a, at| sandwich(a, at, &d, all, all).map(|_| ());
+        assert_eq!(sandwich_err(decreasing, good), err("indptr", 1));
+        assert_eq!(sandwich_err(good, decreasing), err("indptr", 1));
+        assert_eq!(sandwich_err(stored, good), err("stored", 2));
+        assert_eq!(sandwich_err(good, stored), err("stored", 2));
+        let dense_err = |a| sandwich_dense(a, b, &d, all, all, one).map(|_| ());
+        assert_eq!(dense_err(decreasing), err("indptr", 1));
+        assert_eq!(dense_err(stored), err("stored", 2));
+        // a call validates only the part of the matrix it reads: the stored
+        // index 5 is in column (CSC) or row (CSR) 1
+        let first = Indices::Listed(&[0]);
+        assert!(sandwich(stored, good, &d, all, first).is_ok());
+        assert!(sandwich_dense(stored, b, &d, first, all, one).is_ok());
         assert_eq!(
             sandwich(good, good, &d, Indices::Listed(&[2]), all).map(|_| ()),
             err("row", 2)

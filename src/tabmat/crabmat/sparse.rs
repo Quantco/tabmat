@@ -13,8 +13,8 @@
 //! belong to. Row and column selections are `int32` index arrays, `None` for
 //! all. The matrix-vector products add to an output array that the caller
 //! supplies, like the dense ones; the sandwiches and the sums of squares
-//! return a new array. The kernels check the structure of the matrices and
-//! every index.
+//! return a new array. The kernels check every index and the structure of
+//! the matrices where they read it.
 
 use numpy::{IntoPyArray, PyReadonlyArray1, PyReadonlyArray2, PyUntypedArrayMethods};
 use pyo3::exceptions::{PyTypeError, PyValueError};
