@@ -213,10 +213,9 @@ pub fn sandwich<I: Index, F: Float>(
     at.check_stored()?;
     let row_included = rows.mask(n);
     let col_map = position_map(cols, n_cols);
-    let cols = cols.as_slice();
     let out = result.as_slice_mut().expect("standard layout");
     out.par_chunks_mut(m).enumerate().for_each(|(cj, out_row)| {
-        let j = cols[cj].as_usize();
+        let j = cols.get(cj);
         let (a_rows, a_vals) = a.entries(j);
         for (&k, &a_val) in a_rows.iter().zip(a_vals) {
             let k = k.as_usize();
@@ -253,31 +252,50 @@ pub fn sandwich<I: Index, F: Float>(
 // sandwich_dense: A.T @ diag(d) @ (B - center)
 // ---------------------------------------------------------------------------
 
-/// Packs `d[rows[k]] * (B[rows[k], cols[j]] - mu[cols[j]])` into
-/// `dst[k * stride + j]`, row-major, for `mu` the center of `B` as a vector
-/// (zeros without a center): the d-scaled, centered dense block of one
-/// `(Rk, Cj)` step of `sandwich_dense`.
+/// Packs `d[row] * (B[row, col] - mu[col])` for the rows `rows` and the
+/// columns `cols` into `dst`, row-major with `stride` entries per row, for
+/// `mu` the center of `B` as a vector (zeros without a center): the
+/// d-scaled, centered dense block of one step of `sandwich_dense`.
+///
+/// A range of columns is walked as it is, a list gathered through.
+///
+/// The loads of `b` and `mu` are unchecked: with bounds checks a
+/// Fortran-ordered `b` of 50 columns measured 1.13-1.16x slower at one
+/// thread (a C-ordered one the same), since the checks keep the compiler
+/// from unrolling the strided gather. The packing of the dense sandwich
+/// ([`Centered::pack_column`]) is not used for these rows either: it sets up
+/// an `ndarray` `Zip` per call, which a 512-entry column amortises and a row
+/// of at most [`DENSE_COL_BLOCK`] entries does not (1.2-1.3x on 5 columns).
 ///
 /// # Safety
-/// Every entry of `rows` is a row of `b` with an entry in `d`, every entry
-/// of `cols` a column of `b` with an entry in `mu`: the loads are unchecked.
+/// Every index of `rows` is a row of `b`, every index of `cols` a column of
+/// `b` with an entry in `mu`.
 #[inline(always)]
-unsafe fn pack_rows<I: Index, F: Float>(
+unsafe fn pack_rows<F: Float>(
     b: Centered<'_, F>,
-    rows: &[I],
-    cols: &[I],
+    rows: Indices<'_>,
+    cols: Indices<'_>,
     d: &[F],
     mu: &[F],
     dst: &mut [F],
     stride: usize,
 ) {
-    for (drow, &k) in dst.chunks_mut(stride).zip(rows) {
-        let k = k.as_usize();
+    for (k, drow) in dst.chunks_mut(stride).enumerate().take(rows.len()) {
+        let row = rows.get(k);
+        let dk = d[row];
         // SAFETY: the caller's contract.
-        let dk = unsafe { *d.get_unchecked(k) };
-        for (dst, &j) in drow.iter_mut().zip(cols) {
-            let j = j.as_usize();
-            *dst = dk * (unsafe { b.get(k, j) - *mu.get_unchecked(j) });
+        let term = |col: usize| dk * unsafe { b.get(row, col) - *mu.get_unchecked(col) };
+        match cols {
+            Indices::Range { start, end } => {
+                for (dst, col) in drow.iter_mut().zip(start..end) {
+                    *dst = term(col);
+                }
+            }
+            Indices::Listed(cols) => {
+                for (dst, &col) in drow.iter_mut().zip(cols) {
+                    *dst = term(col.as_usize());
+                }
+            }
         }
     }
 }
@@ -289,7 +307,7 @@ unsafe fn pack_rows<I: Index, F: Float>(
 /// of the d-scaled, centered dense block.
 struct CsrDenseBlock<'a, I, F> {
     a: Compressed<'a, I, F>,
-    rows: &'a [i32],
+    rows: Indices<'a>,
     acol_map: &'a [u32],
     r: &'a [F],
     outtemp: &'a mut [F],
@@ -312,9 +330,9 @@ impl<I: Index, F: SimdFloat> WithSimd for CsrDenseBlock<'_, I, F> {
             cj,
         } = self;
         let jlen = cj.len();
-        for (rrow, &k) in r.chunks(DENSE_COL_BLOCK).zip(rows) {
+        for (k, rrow) in r.chunks(DENSE_COL_BLOCK).enumerate().take(rows.len()) {
             let rrow = &rrow[..jlen];
-            let (a_cols, a_vals) = a.entries(k.as_usize());
+            let (a_cols, a_vals) = a.entries(rows.get(k));
             for (&i, &q) in a_cols.iter().zip(a_vals) {
                 let ci = acol_map[i.as_usize()];
                 if ci == NONE {
@@ -357,8 +375,7 @@ pub fn sandwich_dense<I: Index, F: SimdFloat>(
     }
     a.check_stored()?;
     let acol_map = position_map(a_cols, a.n_minor);
-    let (rows, b_cols) = (rows.as_slice(), b_cols.as_slice());
-    let (rows, acol_map, b_cols) = (&rows[..], &acol_map[..], &b_cols[..]);
+    let acol_map = &acol_map[..];
     let out = result.as_slice_mut().expect("standard layout");
     // the per-thread partial results have the layout of out
     let out_stride = b_cols.len();
@@ -378,31 +395,22 @@ pub fn sandwich_dense<I: Index, F: SimdFloat>(
     partial_sums(n_workers, out, |w, outtemp| {
         let mut panel = vec![F::default(); ROW_BLOCK * DENSE_COL_BLOCK];
         for rk in x_rows.part(w, n_workers).iter() {
+            let rows = rows.part(rk);
             for cj in b_blocks.iter() {
                 // Packed row-major through the view's strides (for an
                 // F-ordered b this reads one element of each of the block's
                 // columns per row, which the cache handles better than
                 // packing column by column did).
                 // SAFETY: `rows` was checked against the rows of `a`, which
-                // `b` and `d` have, `b_cols` against the columns of `b`, and
-                // `mu` has an entry per column of `b`.
-                unsafe {
-                    pack_rows(
-                        b,
-                        &rows[rk.clone()],
-                        &b_cols[cj.clone()],
-                        d,
-                        &mu,
-                        &mut panel,
-                        DENSE_COL_BLOCK,
-                    )
-                };
-                let r = &panel[..];
+                // `b` has, `b_cols` against the columns of `b`, and `mu` has
+                // an entry per column of `b`.
+                let cols = b_cols.part(cj.clone());
+                unsafe { pack_rows(b, rows, cols, d, &mu, &mut panel, DENSE_COL_BLOCK) };
                 arch.dispatch(CsrDenseBlock {
                     a,
-                    rows: &rows[rk.clone()],
+                    rows,
                     acol_map,
-                    r,
+                    r: &panel,
                     outtemp,
                     out_stride,
                     cj,
@@ -881,9 +889,23 @@ mod tests {
             x,
             center: Some(&center),
         };
+        let rows = Indices::all(4).part(1..3);
         let mut block = [0.0; 4];
-        unsafe { pack_rows(op, &[1i64, 2], &[0i64, 2], &d, &center, &mut block, 2) };
+        unsafe {
+            pack_rows(
+                op,
+                rows,
+                Indices::Listed(&[0, 2]),
+                &d,
+                &center,
+                &mut block,
+                2,
+            )
+        };
         assert_eq!(block, [10.0 * 2.0, 10.0 * 2.0, 100.0 * 5.0, 100.0 * 5.0]);
+        let (rows, cols) = (Indices::Listed(&[3, 0]), Indices::all(3).part(1..3));
+        unsafe { pack_rows(op, rows, cols, &d, &center, &mut block, 2) };
+        assert_eq!(block, [1000.0 * 8.0, 1000.0 * 8.0, -1.0, -1.0]);
     }
 
     #[test]
