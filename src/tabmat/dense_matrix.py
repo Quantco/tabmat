@@ -183,10 +183,6 @@ class DenseMatrix(MatrixBase):
         check_sandwich_compatible(self, d)
         # None selects everything. NOTE: We assume that rows are unique: the
         # kernel takes any array that lists all of them as no restriction.
-        if rows is not None:
-            rows = set_up_rows_or_cols(rows, self.shape[0])
-        if cols is not None:
-            cols = set_up_rows_or_cols(cols, self.shape[1])
         return dense_sandwich(self._array, d, rows, cols, center=center)
 
     def _centered_transpose_matvec(
@@ -297,10 +293,6 @@ class DenseMatrix(MatrixBase):
             # order of transpose_matvec, needs to be passed as None.
             kernel_rows = rows
             kernel_cols = None if unrestricted_cols else cols
-            if kernel_rows is not None:
-                kernel_rows = set_up_rows_or_cols(kernel_rows, self.shape[0])
-            if kernel_cols is not None:
-                kernel_cols = set_up_rows_or_cols(kernel_cols, self.shape[1])
             fast_fnc = dense_transpose_matvec if transpose else dense_matvec
             # The kernels add to an array with an entry per row (matvec) or
             # per column (transpose_matvec) of the matrix: ``out`` itself if
@@ -328,7 +320,9 @@ class DenseMatrix(MatrixBase):
                 return out
             # Without ``out``, the result has the selected entries only.
             selected = kernel_cols if transpose else kernel_rows
-            return target if selected is None else target[selected]
+            if selected is None:
+                return target
+            return target[set_up_rows_or_cols(selected, axis_len)]
         else:
             all_rows, all_cols = setup_restrictions(self.shape, rows, cols)
             subset = self._array[np.ix_(all_rows, all_cols)]

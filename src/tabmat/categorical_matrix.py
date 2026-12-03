@@ -481,14 +481,8 @@ class CategoricalMatrix(MatrixBase):
             )
         check_matvec_dimensions(self, other, transpose=False)
 
-        if cols is not None:
-            if len(cols) == self.shape[1]:
-                cols = None
-            else:
-                # Needs to be single-precision: the kernels take int32 indices
-                # Since we have the same restriction on self.indices, this is not an
-                # additional restriction (as column numbers can't exceed 2^32 anyway)
-                cols = set_up_rows_or_cols(cols, self.shape[1])
+        if cols is not None and len(cols) == self.shape[1]:
+            cols = None
 
         return other, cols
 
@@ -585,11 +579,6 @@ class CategoricalMatrix(MatrixBase):
             out = np.zeros(self.shape[1], dtype=self.dtype)
         else:
             check_transpose_matvec_out_shape(self, out)
-
-        if rows is not None:
-            rows = set_up_rows_or_cols(rows, self.shape[0])
-        if cols is not None:
-            cols = set_up_rows_or_cols(cols, self.shape[1])
 
         transpose_matvec(
             self.indices,
