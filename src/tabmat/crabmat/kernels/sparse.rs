@@ -38,8 +38,8 @@ use pulp::{Arch, Simd, WithSimd};
 use rayon::prelude::*;
 
 use super::{
-    add_at, axpy, check_indices, mirror_lower_triangle, partial_sums, Blocks, Centered, Float,
-    Index, IndexError, Indices, SimdFloat,
+    add_at, axpy, check_indices, mirror_lower_triangle, partial_sums, position_map, Blocks,
+    Centered, Float, Index, IndexError, Indices, SimdFloat, NONE,
 };
 
 /// Rows of `A` and `B` per block of [`sandwich_dense`].
@@ -48,14 +48,12 @@ const ROW_BLOCK: usize = 128;
 /// Columns of the dense `B` per block of [`sandwich_dense`].
 const DENSE_COL_BLOCK: usize = 128;
 
-/// Nonzeros per parallel task of the matrix-vector kernels: the rows (or
-/// columns) of a task are sized from the average number of nonzeros per
-/// row, so that a matrix with few long columns is still split between the
-/// threads.
+/// Nonzeros per parallel task of the kernels that make one pass over the
+/// nonzeros (the matrix-vector products, the weighted sums of squares and
+/// the categorical x sparse cross product): the rows (or columns) of a task
+/// are sized from the average number of nonzeros per row, so that a matrix
+/// with few long columns is still split between the threads.
 const TASK_NNZ: usize = 1 << 14;
-
-/// "Not selected" marker in the column maps.
-const NONE: u32 = u32::MAX;
 
 // ---------------------------------------------------------------------------
 // Sparse matrix access
@@ -141,29 +139,10 @@ impl<I: Index, F: Float> Compressed<'_, I, F> {
     }
 
     /// Rows (or columns) per parallel task: about [`TASK_NNZ`] nonzeros.
-    fn task_len(&self) -> usize {
+    pub fn task_len(&self) -> usize {
         let n_major = self.n_major;
         (TASK_NNZ * n_major / self.nnz().max(1)).clamp(1, n_major.max(1))
     }
-}
-
-/// Map from an index of an axis of `len` entries to its position in `sel`
-/// (`NONE` if absent); `sel` has been checked against `len`.
-fn position_map(sel: Indices<'_>, len: usize) -> Vec<u32> {
-    let mut map = vec![NONE; len];
-    match sel {
-        Indices::Range { start, end } => {
-            for (p, i) in (start..end).enumerate() {
-                map[i] = p as u32;
-            }
-        }
-        Indices::Listed(idx) => {
-            for (p, &i) in idx.iter().enumerate() {
-                map[i.as_usize()] = p as u32;
-            }
-        }
-    }
-    map
 }
 
 // ---------------------------------------------------------------------------

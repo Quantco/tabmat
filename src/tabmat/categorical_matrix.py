@@ -160,6 +160,19 @@ This is `tabmat.crabmat.categorical.sandwich_cat_dense`.
         for j in range(Y.shape[1]):
             res[X.indices[k], j] += d[k] * Y[k, j]
 
+Cross-sandwich: X.T @ diag(d) @ Y where Y is sparse
+---------------------------------------------------
+
+This is `tabmat.crabmat.categorical.sandwich_cat_sparse`, for Y in csc format.
+
+::
+
+    res = np.zeros((X.shape[1], Y.shape[1]))
+    for j in range(Y.shape[1]):
+        for idx in range(Y.indptr[j], Y.indptr[j + 1]):
+            k = Y.indices[idx]
+            res[X.indices[k], j] += d[k] * Y.data[idx]
+
 """
 
 import importlib.util
@@ -177,6 +190,7 @@ from .crabmat.categorical import (
     multiply,
     sandwich_cat_cat,
     sandwich_cat_dense,
+    sandwich_cat_sparse,
     sandwich_categorical,
     transpose_matvec,
 )
@@ -803,12 +817,30 @@ class CategoricalMatrix(MatrixBase):
         L_cols: np.ndarray | None,
         R_cols: np.ndarray | None,
     ) -> np.ndarray:
+        # The kernel looks the columns of self up in a map from a column to its
+        # position in `L_cols`, which can hold neither a column listed twice nor
+        # a negative index counting from the end: scipy handles both.
+        use_kernel = d.dtype == other.dtype and d.dtype in (np.float32, np.float64)
+        if use_kernel and L_cols is not None:
+            distinct = np.unique(L_cols)
+            use_kernel = len(distinct) == len(L_cols) and not (distinct < 0).any()
+        if use_kernel:
+            # None selects all rows or columns.
+            return sandwich_cat_sparse(
+                self.indices,
+                self.shape[1],
+                d,
+                other,
+                rows,
+                L_cols,
+                R_cols,
+                drop_first=self.drop_first,
+                has_missings=self._has_missings,
+            )
+
         term_1 = self.multiply(d)  # multiply will deal with drop_first
-
         term_1 = _row_col_indexing(term_1, rows, L_cols)
-
-        res = term_1.T.dot(_row_col_indexing(other, rows, R_cols)).toarray()
-        return res
+        return term_1.T.dot(_row_col_indexing(other, rows, R_cols)).toarray()
 
     def multiply(self, other) -> SparseMatrix:
         """Element-wise multiplication.

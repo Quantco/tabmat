@@ -49,7 +49,7 @@ fn crabmat(m: &Bound<'_, PyModule>) -> PyResult<()> {
         m,
         "categorical",
         "Kernels for :class:`tabmat.CategoricalMatrix`, including its cross products with \
-         dense and categorical matrices (src/tabmat/crabmat/categorical.rs).",
+         dense, categorical and sparse matrices (src/tabmat/crabmat/categorical.rs).",
         categorical::register,
     )?;
     add_submodule(

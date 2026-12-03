@@ -30,13 +30,19 @@
 //! 50% in the kernels whose result fits the cache, and a validation pass over
 //! the whole array cost 20% of memory traffic in the parallel,
 //! bandwidth-bound case.
+//!
+//! The cross product with a sparse matrix ([`sandwich_cat_sparse`]) walks the
+//! stored entries of the sparse matrix's columns instead, each of which owns
+//! a column of the result, so the columns run in parallel without private
+//! copies of it.
 
 use ndarray::Array2;
 use rayon::prelude::*;
 
+use super::sparse::Compressed;
 use super::{
-    category_column, check_indices, row_partials, Centered, Float, Index, IndexError, Indices,
-    PARALLEL_MIN_ROWS, VALIDATE_CHUNK,
+    category_column, check_indices, position_map, row_partials, Centered, Float, Index, IndexError,
+    Indices, NONE, PARALLEL_MIN_ROWS, VALIDATE_CHUNK,
 };
 
 /// The mask of the columns `cols`, `None` for all columns.
@@ -454,6 +460,128 @@ pub fn sandwich_cat_cat<F: Float, const MAY_SKIP: bool>(
     Ok(result)
 }
 
+// ---------------------------------------------------------------------------
+// sandwich_cat_sparse: cat[:, i_cols].T @ diag(d) @ A[:, a_cols]
+// ---------------------------------------------------------------------------
+
+/// `out_row[positions[cat[k]]] += d[k] * A[k, j]` for the stored entries
+/// `(k, A[k, j])` of one column `j` of `A`: the loop of
+/// [`sandwich_cat_sparse`]. With `MASKED` only the rows flagged in `mask`
+/// take part (without it `mask` is unused); rows with a dropped or missing
+/// category, and categories that `positions` maps to `NONE`, are skipped.
+/// `cat`, `d` and `mask` (if `MASKED`) have an entry per row of `A`, and
+/// `positions` one per category.
+#[inline(always)]
+fn scatter_column<I: Index, F: Float, const MAY_SKIP: bool, const MASKED: bool>(
+    (a_rows, a_vals): (&[I], &[F]),
+    (cat, d, mask): (&[i32], &[F], &[bool]),
+    positions: &[u32],
+    out_row: &mut [F],
+    drop_first: bool,
+) -> Result<(), IndexError> {
+    // All cut to one length, so that the one comparison of `k` against it
+    // covers the loads of the three.
+    let n = cat.len();
+    let (d, mask) = (&d[..n], if MASKED { &mask[..n] } else { mask });
+    for (&k, &a_val) in a_rows.iter().zip(a_vals) {
+        let k = k.as_usize();
+        if k >= n {
+            return Err(IndexError::new("stored", n));
+        }
+        if MASKED && !mask[k] {
+            continue;
+        }
+        let Some(col) = category_column::<MAY_SKIP>(cat[k], drop_first) else {
+            continue;
+        };
+        let pos = *positions
+            .get(col)
+            .ok_or(IndexError::new("category", positions.len()))?;
+        if pos == NONE {
+            continue;
+        }
+        out_row[pos as usize] += d[k] * a_val;
+    }
+    Ok(())
+}
+
+/// `cat[rows][:, i_cols].T @ diag(d[rows]) @ A[rows][:, a_cols]`, a
+/// `len(i_cols) x len(a_cols)` matrix, for the categorical matrix with the
+/// row categories `i_indices` and `i_ncol` columns and `a` the CSC
+/// representation of `A`: `out[cat[k], j] += d[k] * A[k, j]` over the stored
+/// entries of the columns `j` in `a_cols` whose row `k` is in `rows`. `d` and
+/// `A` have an entry per row of `i_indices`. `i_cols` must not list a column
+/// twice: the categories are looked up in a map from a column to its
+/// position in `i_cols` ([`position_map`]), whether or not they are
+/// restricted. An index or category outside its axis, or a malformed `a`, is
+/// an error: the selections and the O(1) structure of `a` are checked up
+/// front, `indptr` column by column and the stored row indices and the
+/// categories in the loop.
+///
+/// Every selected column of `A` owns a column of the result, so the columns
+/// are split into parallel tasks of about the same number of nonzeros
+/// ([`Compressed::task_len`]) with no private copies and no reduction; the
+/// result does not depend on the number of threads. The kernel works on a
+/// buffer in which each column of `A` owns a contiguous row and returns it
+/// transposed, a Fortran-ordered array (which numpy takes over as it is).
+#[allow(clippy::too_many_arguments)]
+pub fn sandwich_cat_sparse<I: Index, F: Float, const MAY_SKIP: bool>(
+    i_indices: &[i32],
+    i_ncol: usize,
+    a: Compressed<'_, I, F>,
+    d: &[F],
+    rows: Indices<'_>,
+    i_cols: Indices<'_>,
+    a_cols: Indices<'_>,
+    drop_first: bool,
+) -> Result<Array2<F>, IndexError> {
+    let n = i_indices.len();
+    assert_eq!(d.len(), n, "d has an entry per row");
+    assert_eq!(a.n_minor, n, "A has a row per row");
+    a.check()?;
+    rows.check(n, "row")?;
+    i_cols.check(i_ncol, "column")?;
+    a_cols.check(a.n_major, "column")?;
+    let m = i_cols.len();
+    let mut out_t = Array2::from_elem((a_cols.len(), m), F::default());
+    if rows.len() == 0 || m == 0 || a_cols.len() == 0 {
+        return Ok(out_t.reversed_axes());
+    }
+    let mask = (!rows.is_all(n)).then(|| rows.mask(n));
+    let mask = mask.as_deref();
+    let positions = position_map(i_cols, i_ncol);
+    let positions = &positions[..];
+    let indptr = IndexError::new("indptr", a.nnz());
+    let task_len = a.task_len();
+    let out = out_t.as_slice_mut().expect("standard layout");
+    out.par_chunks_mut(task_len * m)
+        .enumerate()
+        .try_for_each(move |(c, out)| {
+            let cols = a_cols.part(c * task_len..c * task_len + out.len() / m);
+            for (cj, out_row) in out.chunks_exact_mut(m).enumerate() {
+                let column = a.entries_checked(cols.get(cj)).ok_or(indptr)?;
+                match mask {
+                    None => scatter_column::<I, F, MAY_SKIP, false>(
+                        column,
+                        (i_indices, d, &[]),
+                        positions,
+                        out_row,
+                        drop_first,
+                    )?,
+                    Some(mask) => scatter_column::<I, F, MAY_SKIP, true>(
+                        column,
+                        (i_indices, d, mask),
+                        positions,
+                        out_row,
+                        drop_first,
+                    )?,
+                }
+            }
+            Ok(())
+        })?;
+    Ok(out_t.reversed_axes())
+}
+
 #[cfg(test)]
 mod tests {
     //! The kernels against plain reference loops, over random inputs,
@@ -817,6 +945,196 @@ mod tests {
         assert_eq!(cat_cat(&[0, 1, 1], &[0, 1, 1], beyond), err("row", 3));
         // nothing to compute: no check of the categories
         assert!(cat_cat(&[0, 9, 1], &[0, 1, 1], Indices::Listed(&[])).is_ok());
+    }
+
+    /// The `data`, `indices` and `indptr` of a compressed sparse matrix.
+    type CscArrays<I> = (Vec<f64>, Vec<I>, Vec<I>);
+
+    /// A random `n x m` matrix with about `density` of its entries nonzero,
+    /// as a dense array and the CSC arrays (sorted row indices) of type `I`.
+    fn random_csc<I: Index + TryFrom<usize>>(
+        rng: &mut Rng,
+        n: usize,
+        m: usize,
+        density: f64,
+    ) -> (Array2<f64>, CscArrays<I>) {
+        let index = |i: usize| I::try_from(i).ok().unwrap();
+        let mut dense = Array2::<f64>::zeros((n, m));
+        let (mut data, mut indices, mut indptr) = (vec![], vec![], vec![index(0)]);
+        for j in 0..m {
+            for k in 0..n {
+                if rng.uniform() < density {
+                    dense[[k, j]] = rng.value(0.5);
+                    data.push(dense[[k, j]]);
+                    indices.push(index(k));
+                }
+            }
+            indptr.push(index(data.len()));
+        }
+        (dense, (data, indices, indptr))
+    }
+
+    fn csc<I: Index>(arrays: &CscArrays<I>, n: usize) -> Compressed<'_, I, f64> {
+        Compressed {
+            data: &arrays.0,
+            indices: &arrays.1,
+            indptr: &arrays.2,
+            n_major: arrays.2.len() - 1,
+            n_minor: n,
+        }
+    }
+
+    fn cat_sparse_matches_reference<I: Index + TryFrom<usize>>(seed: u64) {
+        let mut rng = Rng::new(seed);
+        for &(n, n_cats, m, density) in &[
+            (40_000usize, 30usize, 6usize, 0.1),
+            (3000, 500, 40, 0.05),
+            (200, 4, 3, 0.5),
+        ] {
+            let (dense, arrays) = random_csc::<I>(&mut rng, n, m, density);
+            let a = csc(&arrays, n);
+            for drop in [0, 1] {
+                let indices = categories(&mut rng, n, n_cats, drop == 1);
+                let i_ncol = n_cats - drop as usize;
+                let d = rng.values(n, 1.0);
+                let all_rows: Vec<i32> = (0..n as i32).collect();
+                let all_i: Vec<i32> = (0..i_ncol as i32).collect();
+                let all_a: Vec<i32> = (0..m as i32).collect();
+                // listed column selections in reverse, since their order is
+                // the order of the result
+                let mut sub_i = rng.subset(i_ncol);
+                sub_i.reverse();
+                let mut sub_a = rng.subset(m);
+                sub_a.reverse();
+                let sub_rows = rng.subset(n);
+                for (rows, i_cols, a_cols) in [
+                    (&all_rows, &all_i, &all_a),
+                    (&sub_rows, &all_i, &all_a),
+                    (&all_rows, &sub_i, &sub_a),
+                    (&sub_rows, &sub_i, &all_a),
+                ] {
+                    // all of an axis as `None`, as Python passes it (a
+                    // reversed list of every column is a list)
+                    let row_sel = Indices::unordered((rows.len() != n).then_some(rows), n);
+                    let i_sel = Indices::ordered((i_cols != &all_i).then_some(i_cols), i_ncol);
+                    let a_sel = Indices::ordered((a_cols != &all_a).then_some(a_cols), m);
+                    let (mi, ma) = (i_cols.len(), a_cols.len());
+                    let mut expected = vec![0.0; mi * ma];
+                    for &k in rows {
+                        let k = k as usize;
+                        let Some(cat) = column(indices[k], drop == 1) else {
+                            continue;
+                        };
+                        let Some(ci) = i_cols.iter().position(|&i| i as usize == cat) else {
+                            continue;
+                        };
+                        for (cj, &j) in a_cols.iter().enumerate() {
+                            expected[ci * ma + cj] += d[k] * dense[[k, j as usize]];
+                        }
+                    }
+                    let mut first = None;
+                    for threads in THREADS {
+                        let out = with_threads(threads, || {
+                            let (rows, cats) = (row_sel, i_sel);
+                            if drop == 1 {
+                                sandwich_cat_sparse::<I, f64, true>(
+                                    &indices, i_ncol, a, &d, rows, cats, a_sel, true,
+                                )
+                            } else {
+                                sandwich_cat_sparse::<I, f64, false>(
+                                    &indices, i_ncol, a, &d, rows, cats, a_sel, false,
+                                )
+                            }
+                        });
+                        let out = out.unwrap();
+                        assert_eq!(out.dim(), (mi, ma));
+                        let out: Vec<f64> = out.iter().copied().collect();
+                        assert_close(&out, &expected, 1e-12, "cat_sparse");
+                        // each column of `A` is summed by one task, in order
+                        match &first {
+                            None => first = Some(out),
+                            Some(f) => assert!(*f == out, "difference at {threads} threads"),
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn cat_sparse_matches_reference_i32() {
+        cat_sparse_matches_reference::<i32>(41);
+    }
+
+    #[test]
+    fn cat_sparse_matches_reference_i64() {
+        cat_sparse_matches_reference::<i64>(43);
+    }
+
+    #[test]
+    fn cat_sparse_errors() {
+        // [[1, 0], [0, 2], [3, 0]] in CSC
+        let good = Compressed {
+            data: &[1.0, 3.0, 2.0],
+            indices: &[0i32, 2, 1],
+            indptr: &[0i32, 2, 3],
+            n_major: 2,
+            n_minor: 3,
+        };
+        let d = [1.0; 3];
+        let all = Indices::all(3);
+        let (cats, cols) = (Indices::all(2), Indices::all(2));
+        let err = |what, len| Err(IndexError::new(what, len));
+        let run = |indices: &[i32], a, rows, i_cols, a_cols| {
+            sandwich_cat_sparse::<i32, f64, false>(indices, 2, a, &d, rows, i_cols, a_cols, false)
+                .map(|out| out.iter().copied().collect::<Vec<_>>())
+        };
+        // cat [0, 1, 0]: row 0 is (1, 0) + row 2 (3, 0), row 1 is (0, 2)
+        assert_eq!(
+            run(&[0, 1, 0], good, all, cats, cols),
+            Ok(vec![4.0, 0.0, 0.0, 2.0])
+        );
+        assert_eq!(
+            run(&[0, 1, 0], good, Indices::Listed(&[3]), cats, cols),
+            err("row", 3)
+        );
+        assert_eq!(
+            run(&[0, 1, 0], good, all, Indices::Listed(&[2]), cols),
+            err("column", 2)
+        );
+        assert_eq!(
+            run(&[0, 1, 0], good, all, cats, Indices::Listed(&[0, -1])),
+            err("column", 2)
+        );
+        assert_eq!(run(&[0, 1, 2], good, all, cats, cols), err("category", 2));
+        assert_eq!(run(&[0, -1, 0], good, all, cats, cols), err("category", 2));
+        let stored = Compressed {
+            indices: &[0, 3, 1],
+            ..good
+        };
+        assert_eq!(run(&[0, 1, 0], stored, all, cats, cols), err("stored", 3));
+        let decreasing = Compressed {
+            indptr: &[0, 3, 2],
+            ..good
+        };
+        assert_eq!(
+            run(&[0, 1, 0], decreasing, all, cats, cols),
+            err("indptr", 2)
+        );
+        let short = Compressed {
+            indptr: &[0, 2, 4],
+            ..good
+        };
+        assert_eq!(run(&[0, 1, 0], short, all, cats, cols), err("indptr", 3));
+        // drop_first and missing: rows with category 0 or -1 are skipped
+        let skip =
+            sandwich_cat_sparse::<i32, f64, true>(&[0, 2, -1], 2, good, &d, all, cats, cols, true);
+        assert_eq!(
+            skip.unwrap().iter().copied().collect::<Vec<_>>(),
+            [0.0, 0.0, 0.0, 2.0]
+        );
+        // nothing to compute: no check of the categories
+        assert!(run(&[0, 9, 0], good, Indices::Listed(&[]), cats, cols).is_ok());
     }
 
     #[test]

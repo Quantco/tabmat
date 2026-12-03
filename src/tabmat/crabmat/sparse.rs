@@ -27,17 +27,17 @@ use crate::kernels::sparse::{self as kernels, Compressed};
 use crate::kernels::{Centered, Index, Indices};
 
 /// The arrays of a scipy compressed sparse matrix, borrowed from Python.
-struct SparseArrays<'py, I: Index + numpy::Element, F: PyFloat> {
+pub(crate) struct SparseArrays<'py, I: Index + numpy::Element, F: PyFloat> {
     data: PyReadonlyArray1<'py, F>,
     indices: PyReadonlyArray1<'py, I>,
     indptr: PyReadonlyArray1<'py, I>,
-    shape: (usize, usize),
+    pub(crate) shape: (usize, usize),
 }
 
 impl<'py, I: Index + numpy::Element, F: PyFloat> SparseArrays<'py, I, F> {
     /// Reads `data`, `indices`, `indptr` and `shape` of `obj`, which must
     /// have the dtypes of the call.
-    fn extract(obj: &Bound<'py, PyAny>, what: &str) -> PyResult<Self> {
+    pub(crate) fn extract(obj: &Bound<'py, PyAny>, what: &str) -> PyResult<Self> {
         let attr = |name: &str| obj.getattr(name);
         let data = attr("data")?.extract().map_err(|_| {
             PyTypeError::new_err(format!(
@@ -63,7 +63,7 @@ impl<'py, I: Index + numpy::Element, F: PyFloat> SparseArrays<'py, I, F> {
     }
 
     /// The arrays as slices (copies of them if they are strided).
-    fn slices(&self) -> Slices<'_, I, F> {
+    pub(crate) fn slices(&self) -> Slices<'_, I, F> {
         Slices {
             data: ro_slice(&self.data),
             indices: ro_slice(&self.indices),
@@ -74,7 +74,7 @@ impl<'py, I: Index + numpy::Element, F: PyFloat> SparseArrays<'py, I, F> {
 }
 
 /// The (possibly copied) arrays behind a [`Compressed`] view.
-struct Slices<'a, I: Index, F: Clone> {
+pub(crate) struct Slices<'a, I: Index, F: Clone> {
     data: std::borrow::Cow<'a, [F]>,
     indices: std::borrow::Cow<'a, [I]>,
     indptr: std::borrow::Cow<'a, [I]>,
@@ -88,7 +88,7 @@ impl<I: Index, F: PyFloat> Slices<'_, I, F> {
     }
 
     /// The matrix read as CSC: one compressed column per column.
-    fn csc(&self) -> Compressed<'_, I, F> {
+    pub(crate) fn csc(&self) -> Compressed<'_, I, F> {
         self.compressed(self.shape.1, self.shape.0)
     }
 
@@ -104,13 +104,13 @@ impl<I: Index, F: PyFloat> Slices<'_, I, F> {
 }
 
 /// The index array that determines the index dtype of a call about `obj`.
-fn indices_of<'py>(obj: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+pub(crate) fn indices_of<'py>(obj: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
     obj.getattr("indices")
 }
 
 /// The data array that determines the floating point dtype of a call about
 /// `obj`.
-fn data_of<'py>(obj: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+pub(crate) fn data_of<'py>(obj: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
     obj.getattr("data")
 }
 

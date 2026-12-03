@@ -9,11 +9,11 @@
 //! the kernel that checks for and skips such rows, the plain kernel has no
 //! check at all.
 //!
-//! The cross products with a dense matrix (`sandwich_cat_dense`) and with
-//! another categorical matrix (`sandwich_cat_cat`), the off-diagonal blocks
-//! of a `tabmat.SplitMatrix` sandwich, take the vector `d` in the dtype of
-//! the call, rows and columns as `int32` arrays (`None` for all), and return
-//! a new array.
+//! The cross products with a dense matrix (`sandwich_cat_dense`), with
+//! another categorical matrix (`sandwich_cat_cat`) and with a sparse matrix
+//! (`sandwich_cat_sparse`), the off-diagonal blocks of a `tabmat.SplitMatrix`
+//! sandwich, take the vector `d` in the dtype of the call, rows and columns
+//! as `int32` arrays (`None` for all), and return a new array.
 
 use numpy::{
     Complex32, Complex64, IntoPyArray, PyArray1, PyReadonlyArray1, PyReadonlyArray2,
@@ -23,11 +23,12 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
 use crate::boundary::{
-    exact_vector, for_float, ro_slice, rw_array, vector, with_dtype, with_may_skip, with_rw_slice,
-    Arg,
+    exact_vector, for_float, for_index, ro_slice, rw_array, vector, with_dtype, with_may_skip,
+    with_rw_slice, Arg,
 };
 use crate::kernels::categorical as kernels;
 use crate::kernels::{Centered, Indices};
+use crate::sparse::{data_of, indices_of, SparseArrays};
 
 type PyArrayI32<'py> = Bound<'py, PyArray1<i32>>;
 
@@ -262,6 +263,56 @@ fn sandwich_cat_cat<'py>(
     })
 }
 
+/// `cat[rows][:, i_cols].T @ diag(d[rows]) @ A[rows][:, A_cols]` as a new
+/// `(len(i_cols), len(A_cols))` array of the dtype of `A`, for a categorical
+/// matrix with the row categories `i_indices` and `i_ncol` columns and `A` a
+/// sparse matrix in CSC format with one row per row of the categorical
+/// matrix. The result is Fortran-ordered.
+///
+/// `d` must have the dtype of `A`, and `A.indptr` the index dtype (`int32` or
+/// `int64`) of `A.indices`. `None` selects all rows or columns; an array that
+/// lists every row also counts as all rows. `i_cols` must not list a column
+/// twice.
+#[pyfunction]
+#[pyo3(signature = (i_indices, i_ncol, d, A, rows = None, i_cols = None, A_cols = None, drop_first = false, has_missings = false))]
+#[allow(non_snake_case, clippy::too_many_arguments)]
+fn sandwich_cat_sparse<'py>(
+    py: Python<'py>,
+    i_indices: Arg<'py, i32>,
+    i_ncol: usize,
+    d: &Bound<'py, PyAny>,
+    A: &Bound<'py, PyAny>,
+    rows: Option<Arg<'py, i32>>,
+    i_cols: Option<Arg<'py, i32>>,
+    A_cols: Option<Arg<'py, i32>>,
+    drop_first: bool,
+    has_missings: bool,
+) -> PyResult<Bound<'py, PyAny>> {
+    let indices = ro_slice(&i_indices);
+    let n = indices.len();
+    let rows = rows.as_ref().map(|r| ro_slice(r));
+    let i_cols = i_cols.as_ref().map(|c| ro_slice(c));
+    let a_cols = A_cols.as_ref().map(|c| ro_slice(c));
+    let may_skip = drop_first || has_missings;
+    for_float!(&data_of(A)?, "A.data", F => for_index!(&indices_of(A)?, "A.indices", I => {
+        let a = SparseArrays::<I, F>::extract(A, "A")?;
+        let m = a.shape.1;
+        if a.shape.0 != n {
+            return Err(PyValueError::new_err("A must have one row per entry of i_indices"));
+        }
+        let d = exact_vector::<F>(d, n, "d")?;
+        let d = ro_slice(&d);
+        let a = a.slices();
+        let rows = Indices::unordered(rows.as_deref(), n);
+        let i_cols = Indices::ordered(i_cols.as_deref(), i_ncol);
+        let a_cols = Indices::ordered(a_cols.as_deref(), m);
+        let out = py.detach(|| {
+            with_may_skip!(may_skip, MAY_SKIP => kernels::sandwich_cat_sparse::<I, F, MAY_SKIP>(&indices, i_ncol, a.csc(), &d, rows, i_cols, a_cols, drop_first))
+        })?;
+        Ok(out.into_pyarray(py).into_any())
+    }))
+}
+
 /// Adds the functions of this module to the submodule
 /// `tabmat.crabmat.categorical` (see `lib.rs`).
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -272,5 +323,6 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(csr_structure, m)?)?;
     m.add_function(wrap_pyfunction!(sandwich_cat_dense, m)?)?;
     m.add_function(wrap_pyfunction!(sandwich_cat_cat, m)?)?;
+    m.add_function(wrap_pyfunction!(sandwich_cat_sparse, m)?)?;
     Ok(())
 }

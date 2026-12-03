@@ -681,6 +681,29 @@ pub fn add_at<F: Float, E>(
     }
 }
 
+/// "Not selected" marker in a [`position_map`].
+pub const NONE: u32 = u32::MAX;
+
+/// Map from an index of an axis of `len` entries to its position in `sel`
+/// (`NONE` if absent); `sel` has been checked against `len`. An index that
+/// `sel` lists twice maps to its last position.
+pub fn position_map(sel: Indices<'_>, len: usize) -> Vec<u32> {
+    let mut map = vec![NONE; len];
+    match sel {
+        Indices::Range { start, end } => {
+            for (p, i) in (start..end).enumerate() {
+                map[i] = p as u32;
+            }
+        }
+        Indices::Listed(idx) => {
+            for (p, &i) in idx.iter().enumerate() {
+                map[i.as_usize()] = p as u32;
+            }
+        }
+    }
+    map
+}
+
 // ---------------------------------------------------------------------------
 // Categorical indices
 // ---------------------------------------------------------------------------
