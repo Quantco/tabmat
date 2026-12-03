@@ -17,17 +17,17 @@
 //! measured slower than the bounds check of the gather it would remove, so
 //! they check inside the loop.
 //!
-//! # `csr_dense_sandwich`
+//! # `sandwich_dense`
 //!
-//! `out[A_cols, B_cols] = A[rows, A_cols].T @ diag(d[rows]) @ (B - center)[rows, B_cols]`
-//! is the one kernel with a SIMD inner loop. The rows are processed in
-//! blocks of [`KBLOCK`] and the dense columns in blocks of [`JBLOCK`]; for
-//! each block pair (a [`Blocks`] plan per axis) the d-scaled, centered
-//! dense block is packed into a row-major panel `R` ([`pack_rows`], one
-//! panel per worker), then every nonzero
-//! `A[k, i]` of the block adds `A[k, i] * R[k, :]` into row `i` of the
-//! worker's private copy of `out`, an axpy over the dense columns written
-//! with `pulp` (portable SIMD with runtime dispatch). The workers split the
+//! `A[rows, a_cols].T @ diag(d[rows]) @ (B - center)[rows, b_cols]` is the
+//! one kernel with a SIMD inner loop. The rows are processed in blocks of
+//! [`ROW_BLOCK`] and the dense columns in blocks of [`DENSE_COL_BLOCK`]; for
+//! each block pair (a [`Blocks`] plan per axis) the d-scaled, centered dense
+//! block is packed into a row-major panel `R` ([`pack_rows`], one panel per
+//! worker), then every nonzero `A[k, i]` of the block adds
+//! `A[k, i] * R[k, :]` into row `i` of the worker's private copy of the
+//! result, an axpy over the dense columns written with `pulp` (portable SIMD
+//! with runtime dispatch). The workers split the
 //! row blocks statically, like the OpenMP loop of the C++ version, and their
 //! copies are summed in worker order ([`partial_sums`]) instead of with
 //! atomic adds, so the result does not depend on thread timing.
@@ -44,11 +44,11 @@ use super::{
     IndexError, Indices, SimdFloat,
 };
 
-/// Rows per block of `csr_dense_sandwich`.
-pub const KBLOCK: usize = 128;
+/// Rows of `A` and `B` per block of [`sandwich_dense`].
+const ROW_BLOCK: usize = 128;
 
-/// Dense columns per block of `csr_dense_sandwich`.
-pub const JBLOCK: usize = 128;
+/// Columns of the dense `B` per block of [`sandwich_dense`].
+const DENSE_COL_BLOCK: usize = 128;
 
 /// Nonzeros per parallel task of the matrix-vector kernels: the rows (or
 /// columns) of a task are sized from the average number of nonzeros per
@@ -184,7 +184,7 @@ fn included_mask(sel: Indices<'_>, len: usize) -> Vec<bool> {
 }
 
 // ---------------------------------------------------------------------------
-// sparse_sandwich: A.T @ diag(d) @ A
+// sandwich: A.T @ diag(d) @ A
 // ---------------------------------------------------------------------------
 
 /// `A[rows, cols].T @ diag(d[rows]) @ A[rows, cols]`, a square matrix with a
@@ -265,13 +265,13 @@ pub fn sandwich<I: Index, F: Float>(
 }
 
 // ---------------------------------------------------------------------------
-// csr_dense_sandwich: A.T @ diag(d) @ (B - center)
+// sandwich_dense: A.T @ diag(d) @ (B - center)
 // ---------------------------------------------------------------------------
 
 /// Packs `d[rows[k]] * (B[rows[k], cols[j]] - mu[cols[j]])` into
 /// `dst[k * stride + j]`, row-major, for `mu` the center of `B` as a vector
 /// (zeros without a center): the d-scaled, centered dense block of one
-/// `(Rk, Cj)` step of `csr_dense_sandwich`.
+/// `(Rk, Cj)` step of `sandwich_dense`.
 ///
 /// # Safety
 /// Every entry of `rows` is a row of `b` with an entry in `d`, every entry
@@ -297,7 +297,7 @@ unsafe fn pack_rows<I: Index, F: Float>(
     }
 }
 
-/// The arithmetic of one `(Rk, Cj)` step of `csr_dense_sandwich`, as the
+/// The arithmetic of one `(Rk, Cj)` step of `sandwich_dense`, as the
 /// operation `pulp` dispatches to the instruction set detected at run time:
 /// every nonzero `A[k, i]` of the block's rows `rows` adds `A[k, i] * R[k, :]`
 /// to row `i` of `outtemp` (columns `cj`), an axpy over the packed panel `r`
@@ -327,7 +327,7 @@ impl<I: Index, F: SimdFloat> WithSimd for CsrDenseBlock<'_, I, F> {
             cj,
         } = self;
         let jlen = cj.len();
-        for (rrow, &k) in r.chunks(JBLOCK).zip(rows) {
+        for (rrow, &k) in r.chunks(DENSE_COL_BLOCK).zip(rows) {
             let rrow = &rrow[..jlen];
             let (a_cols, a_vals) = a.entries(k.as_usize());
             for (&i, &q) in a_cols.iter().zip(a_vals) {
@@ -350,7 +350,7 @@ impl<I: Index, F: SimdFloat> WithSimd for CsrDenseBlock<'_, I, F> {
 /// The rows and the columns of `b` are walked as lists and the columns of
 /// `a` looked up in a map from a column to its position in `a_cols` (or
 /// `NONE`), built for all rows or columns as for a list of them.
-pub fn csr_dense_sandwich<I: Index, F: SimdFloat>(
+pub fn sandwich_dense<I: Index, F: SimdFloat>(
     a: Compressed<'_, I, F>,
     b: Centered<'_, F>,
     d: &[F],
@@ -387,11 +387,11 @@ pub fn csr_dense_sandwich<I: Index, F: SimdFloat>(
     // The block plan: the row blocks Rk, split statically between the
     // workers (OpenMP's static schedule), each accumulating into its own
     // copy of out, and within each the dense column blocks Cj.
-    let x_rows = Blocks::new(0..rows.len(), KBLOCK);
-    let b_blocks = Blocks::new(0..b_cols.len(), JBLOCK);
+    let x_rows = Blocks::new(0..rows.len(), ROW_BLOCK);
+    let b_blocks = Blocks::new(0..b_cols.len(), DENSE_COL_BLOCK);
     let n_workers = x_rows.len().min(rayon::current_num_threads()).max(1);
     partial_sums(n_workers, out, |w, outtemp| {
-        let mut panel = vec![F::default(); KBLOCK * JBLOCK];
+        let mut panel = vec![F::default(); ROW_BLOCK * DENSE_COL_BLOCK];
         for rk in x_rows.part(w, n_workers).iter() {
             for cj in b_blocks.iter() {
                 // Packed row-major through the view's strides (for an
@@ -409,7 +409,7 @@ pub fn csr_dense_sandwich<I: Index, F: SimdFloat>(
                         d,
                         &mu,
                         &mut panel,
-                        JBLOCK,
+                        DENSE_COL_BLOCK,
                     )
                 };
                 let r = &panel[..];
@@ -560,15 +560,21 @@ fn accumulate<I: Index, F: Float, const RESTRICTED: bool>(
         })
 }
 
-/// `out[j] = sum_k weights[indices[k]] * data[k]**2` over the entries `k`
-/// of column `j` of the CSC matrix `x`; `out` has one entry per column. The
+/// `out[j] = sum_i weights[i] * X[i, j]**2` for `x` the CSC representation
+/// of `X`: `out` has one entry per column of `X`, `weights` per row. The
 /// O(1) structure of `x` is checked up front, the stored indices against
 /// `weights` and the order of `indptr` in the loop.
-pub fn transpose_square_dot_weights<I: Index, F: Float>(
+pub fn weighted_square_sums<I: Index, F: Float>(
     x: Compressed<'_, I, F>,
     weights: &[F],
     out: &mut [F],
 ) -> Result<(), IndexError> {
+    assert_eq!(
+        weights.len(),
+        x.n_minor,
+        "weights has an entry per row of X"
+    );
+    assert_eq!(out.len(), x.n_major, "out has an entry per column of X");
     x.check()?;
     let row = IndexError::new("stored", weights.len());
     let indptr = IndexError::new("indptr", x.nnz());
@@ -712,7 +718,7 @@ mod tests {
                     let out =
                         with_threads(threads, || sandwich(a, at, &d, row_sel, col_sel).unwrap());
                     let out = out.into_raw_vec_and_offset().0;
-                    assert_close(&out, &expected, 1e-12, "sparse_sandwich");
+                    assert_close(&out, &expected, 1e-12, "sandwich");
                     match &first {
                         None => first = Some(out),
                         Some(f) => assert!(*f == out, "run-to-run difference"),
@@ -745,15 +751,10 @@ mod tests {
                         let mut first = None;
                         for _ in 0..2 {
                             let out = with_threads(threads, || {
-                                csr_dense_sandwich(at, bop, &d, row_sel, col_sel, b_sel).unwrap()
+                                sandwich_dense(at, bop, &d, row_sel, col_sel, b_sel).unwrap()
                             });
                             let out = out.into_raw_vec_and_offset().0;
-                            assert_close(
-                                &out,
-                                &expected,
-                                1e-12,
-                                &format!("csr_dense_sandwich {name}"),
-                            );
+                            assert_close(&out, &expected, 1e-12, &format!("sandwich_dense {name}"));
                             match &first {
                                 None => first = Some(out),
                                 Some(f) => assert!(*f == out, "run-to-run difference"),
@@ -801,14 +802,14 @@ mod tests {
                 assert_close(&out_c, &exp_c, 1e-12, "transpose_matvec");
             }
         }
-        // unrestricted matvecs and tsdw
+        // unrestricted products and weighted_square_sums
         let exp_csr: Vec<f64> = (0..n)
             .map(|i| (0..m).map(|j| dense[[i, j]] * v_cols[j]).sum())
             .collect();
         let exp_csc: Vec<f64> = (0..m)
             .map(|j| (0..n).map(|i| dense[[i, j]] * v_rows[i]).sum())
             .collect();
-        let exp_tsdw: Vec<f64> = (0..m)
+        let exp_wss: Vec<f64> = (0..m)
             .map(|j| (0..n).map(|i| d[i] * dense[[i, j]].powi(2)).sum())
             .collect();
         for threads in THREADS {
@@ -819,12 +820,12 @@ mod tests {
                 let (all_r, all_c) = (Indices::all(n), Indices::all(m));
                 matvec(at, &v_cols, all_r, all_c, &mut out_r).unwrap();
                 transpose_matvec(a, &v_rows, all_r, all_c, &mut out_c).unwrap();
-                transpose_square_dot_weights(a, &d, &mut out_t).unwrap();
+                weighted_square_sums(a, &d, &mut out_t).unwrap();
             });
             let exp_r1: Vec<f64> = exp_csr.iter().map(|x| x + 1.0).collect();
             assert_close(&out_r, &exp_r1, 1e-12, "csr_matvec_unrestricted");
             assert_close(&out_c, &exp_csc, 1e-12, "csc_rmatvec_unrestricted");
-            assert_close(&out_t, &exp_tsdw, 1e-12, "tsdw");
+            assert_close(&out_t, &exp_wss, 1e-12, "weighted_square_sums");
         }
     }
 
@@ -943,19 +944,19 @@ mod tests {
         let one = Indices::all(1);
         let mut out = [0.0; 2];
         assert!(sandwich(good, good, &d, all, all).is_ok());
-        assert!(csr_dense_sandwich(good, b, &d, all, all, one).is_ok());
+        assert!(sandwich_dense(good, b, &d, all, all, one).is_ok());
         for bad in [too_long, beyond, negative, decreasing, stored] {
             let all_major = Indices::all(bad.n_major);
             if bad.n_major == 2 {
                 assert!(sandwich(bad, good, &d, all, all).is_err());
                 assert!(sandwich(good, bad, &d, all, all).is_err());
-                assert!(csr_dense_sandwich(bad, b, &d, all, all, one).is_err());
+                assert!(sandwich_dense(bad, b, &d, all, all, one).is_err());
             }
             let mut out = vec![0.0; bad.n_major];
             assert!(matvec(bad, &d, all_major, all, &mut out).is_err());
             assert!(matvec(bad, &d, Indices::Listed(&[1]), all, &mut out).is_err());
             assert!(transpose_matvec(bad, &d, all, all_major, &mut out).is_err());
-            assert!(transpose_square_dot_weights(bad, &d, &mut out).is_err());
+            assert!(weighted_square_sums(bad, &d, &mut out).is_err());
         }
         assert_eq!(matvec(decreasing, &d, all, all, &mut out), err("indptr", 1));
         assert_eq!(
@@ -963,7 +964,7 @@ mod tests {
             err("row", 2)
         );
         assert_eq!(
-            csr_dense_sandwich(good, b, &d, all, all, Indices::Listed(&[1])).map(|_| ()),
+            sandwich_dense(good, b, &d, all, all, Indices::Listed(&[1])).map(|_| ()),
             err("B column", 1)
         );
     }

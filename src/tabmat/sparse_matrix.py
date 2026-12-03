@@ -1,13 +1,11 @@
 import numpy as np
 from scipy import sparse as sps
 
-from .crabmat.sparse import (
-    csr_dense_sandwich,
-    sparse_sandwich,
-    transpose_square_dot_weights,
-)
 from .crabmat.sparse import matvec as sparse_matvec
+from .crabmat.sparse import sandwich as sparse_sandwich
+from .crabmat.sparse import sandwich_dense as sparse_dense_sandwich
 from .crabmat.sparse import transpose_matvec as sparse_transpose_matvec
+from .crabmat.sparse import weighted_square_sums
 from .matrix_base import MatrixBase
 from .util import (
     _check_indexer,
@@ -256,7 +254,7 @@ class SparseMatrix(MatrixBase):
             L_cols = set_up_rows_or_cols(L_cols, self.shape[1])
         if R_cols is not None:
             R_cols = set_up_rows_or_cols(R_cols, B.shape[1])
-        return csr_dense_sandwich(
+        return sparse_dense_sandwich(
             self.array_csr, B, d, rows, L_cols, R_cols, B_center=B_center
         )
 
@@ -348,12 +346,7 @@ class SparseMatrix(MatrixBase):
 
     def _get_col_stds(self, weights: np.ndarray, col_means: np.ndarray) -> np.ndarray:
         """Get standard deviations of columns."""
-        sqrt_arg = (
-            transpose_square_dot_weights(
-                self._array.data, self._array.indices, self._array.indptr, weights
-            )
-            - col_means**2
-        )
+        sqrt_arg = weighted_square_sums(self._array, weights) - col_means**2
         # Minor floating point errors above can result in a very slightly
         # negative sqrt_arg (e.g. -5e-16). We just set those values equal to
         # zero.

@@ -6,7 +6,7 @@ import scipy.sparse as sps
 import tabmat as tm
 from tabmat import from_pandas
 from tabmat.constructor_util import _split_sparse_and_dense_parts
-from tabmat.crabmat.sparse import csr_dense_sandwich
+from tabmat.crabmat.sparse import sandwich_dense as sparse_dense_sandwich
 from tabmat.dense_matrix import DenseMatrix
 from tabmat.split_matrix import SplitMatrix
 
@@ -159,7 +159,7 @@ def test_sandwich_sparse_dense(X: np.ndarray, Acols, Bcols):
     d = np.random.random((n,))
     A = sps.random(n, 2).tocsr()
     rows = np.arange(d.shape[0], dtype=np.int32)
-    result = csr_dense_sandwich(A, X, d, rows, Acols, Bcols)
+    result = sparse_dense_sandwich(A, X, d, rows, Acols, Bcols)
     expected = A.T.toarray()[Acols, :] @ np.diag(d) @ X[:, Bcols]
     np.testing.assert_allclose(result, expected)
 

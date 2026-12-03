@@ -2,14 +2,19 @@
 //! `tabmat.crabmat.sparse`; the kernels themselves are in `kernels/sparse.rs`.
 //!
 //! The sparse matrices arrive as scipy `csr_matrix`/`csc_matrix` objects
-//! (or anything with `data`, `indices`, `indptr` and `shape` attributes).
-//! The floating point type (`float32` or `float64`) and the index type
-//! (`int32` or `int64`) of a call are those of the matrix, as with Cython's
-//! fused types; a dense `B` and the vector a product is taken with (`d`)
-//! must match the floating point type, the other vectors are converted to
-//! it if necessary ([`Arg`]). Row and column selections are `int32` index
-//! arrays, `None` for all. The kernels check the structure of the matrices
-//! and every index.
+//! (or anything with `data`, `indices`, `indptr` and `shape` attributes);
+//! each function says which format it reads. The floating point type
+//! (`float32` or `float64`) and the index type (`int32` or `int64`) of a
+//! call are those of the matrix, as with Cython's fused types. A dense `B`
+//! and the vector a product is taken with (`d`, `v`) must have the matrix's
+//! floating point type: converting them would silently compute in its
+//! precision, so that is left to the caller. The center and the weights are
+//! converted if need be ([`Arg`]). The vectors must have exactly the length
+//! of the axis they belong to. Row and column selections are `int32` index
+//! arrays, `None` for all. The matrix-vector products add to an output array
+//! that the caller supplies, like the dense ones; the sandwiches and the
+//! sums of squares return a new array. The kernels check the structure of
+//! the matrices and every index.
 
 use numpy::{IntoPyArray, PyReadonlyArray1, PyReadonlyArray2, PyUntypedArrayMethods};
 use pyo3::exceptions::{PyTypeError, PyValueError};
@@ -121,7 +126,7 @@ fn data_of<'py>(obj: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
 #[pyfunction]
 #[pyo3(signature = (A, AT, d, rows = None, cols = None))]
 #[allow(non_snake_case)]
-fn sparse_sandwich<'py>(
+fn sandwich<'py>(
     py: Python<'py>,
     A: &Bound<'py, PyAny>,
     AT: &Bound<'py, PyAny>,
@@ -157,7 +162,7 @@ fn sparse_sandwich<'py>(
 #[pyfunction]
 #[pyo3(signature = (A, B, d, rows = None, A_cols = None, B_cols = None, B_center = None))]
 #[allow(non_snake_case, clippy::too_many_arguments)]
-fn csr_dense_sandwich<'py>(
+fn sandwich_dense<'py>(
     py: Python<'py>,
     A: &Bound<'py, PyAny>,
     B: &Bound<'py, PyAny>,
@@ -188,7 +193,7 @@ fn csr_dense_sandwich<'py>(
         let a_cols = Indices::ordered(a_cols.as_deref(), m);
         let b_cols = Indices::ordered(b_cols.as_deref(), r);
         let b = Centered { x: b.as_array(), center: center.as_deref() };
-        let out = py.detach(|| kernels::csr_dense_sandwich(a.csr(), b, &d, rows, a_cols, b_cols))?;
+        let out = py.detach(|| kernels::sandwich_dense(a.csr(), b, &d, rows, a_cols, b_cols))?;
         Ok(out.into_pyarray(py).into_any())
     }))
 }
@@ -279,36 +284,25 @@ fn product<'py, I: Index + numpy::Element, F: PyFloat>(
 }
 
 // ---------------------------------------------------------------------------
-// transpose_square_dot_weights
+// weighted_square_sums
 // ---------------------------------------------------------------------------
 
-/// `out[j] = sum_k weights[indices[k]] * data[k]**2` over the entries `k`
-/// of column `j` of a CSC matrix given by its arrays, as a new array of
-/// `len(indptr) - 1` entries of the dtype of `data`.
+/// `sum_i weights[i] * x[i, :]**2` as a new array of `x.shape[1]` entries,
+/// for `x` in CSC format.
 #[pyfunction]
-fn transpose_square_dot_weights<'py>(
+fn weighted_square_sums<'py>(
     py: Python<'py>,
-    data: &Bound<'py, PyAny>,
-    indices: &Bound<'py, PyAny>,
-    indptr: &Bound<'py, PyAny>,
+    x: &Bound<'py, PyAny>,
     weights: &Bound<'py, PyAny>,
 ) -> PyResult<Bound<'py, PyAny>> {
-    for_float!(data, "data", F => for_index!(indices, "indices", I => {
-        let data = data.extract::<PyReadonlyArray1<F>>()?;
-        let indices = indices.extract::<PyReadonlyArray1<I>>()?;
-        let indptr = indptr.extract::<Arg<'py, I>>()?;
-        let weights = weights.extract::<Arg<'py, F>>()?;
+    for_float!(&data_of(x)?, "x.data", F => for_index!(&indices_of(x)?, "x.indices", I => {
+        let x = SparseArrays::<I, F>::extract(x, "x")?;
+        let (n, m) = x.shape;
+        let weights = vector::<F>(weights, n, "weights")?;
         let weights = ro_slice(&weights);
-        let n_cols = indptr.len().saturating_sub(1);
-        let x = Slices {
-            data: ro_slice(&data),
-            indices: ro_slice(&indices),
-            indptr: ro_slice(&indptr),
-            shape: (weights.len(), n_cols),
-        };
-        let x = x.csc();
-        let mut out = vec![F::default(); n_cols];
-        py.detach(|| kernels::transpose_square_dot_weights(x, &weights, &mut out))?;
+        let x = x.slices();
+        let mut out = vec![F::default(); m];
+        py.detach(|| kernels::weighted_square_sums(x.csc(), &weights, &mut out))?;
         Ok(out.into_pyarray(py).into_any())
     }))
 }
@@ -316,10 +310,10 @@ fn transpose_square_dot_weights<'py>(
 /// Adds the functions of this module to the submodule
 /// `tabmat.crabmat.sparse` (see `lib.rs`).
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add_function(wrap_pyfunction!(sparse_sandwich, m)?)?;
-    m.add_function(wrap_pyfunction!(csr_dense_sandwich, m)?)?;
+    m.add_function(wrap_pyfunction!(sandwich, m)?)?;
+    m.add_function(wrap_pyfunction!(sandwich_dense, m)?)?;
     m.add_function(wrap_pyfunction!(matvec, m)?)?;
     m.add_function(wrap_pyfunction!(transpose_matvec, m)?)?;
-    m.add_function(wrap_pyfunction!(transpose_square_dot_weights, m)?)?;
+    m.add_function(wrap_pyfunction!(weighted_square_sums, m)?)?;
     Ok(())
 }
