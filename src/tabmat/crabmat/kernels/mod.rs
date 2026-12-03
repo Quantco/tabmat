@@ -786,9 +786,7 @@ impl<'a, F: Float> Centered<'a, F> {
     /// Element `(row, col)` of `X` without a bounds check.
     ///
     /// # Safety
-    /// `row < nrows()` and `col < ncols()`. The kernels rely on having
-    /// validated their index arrays ([`check_indices`]) so that their inner
-    /// loops are plain loads.
+    /// `row < nrows()` and `col < ncols()`.
     #[inline(always)]
     pub unsafe fn get(&self, row: usize, col: usize) -> F {
         debug_assert!(row < self.nrows() && col < self.ncols());
@@ -838,14 +836,14 @@ pub fn mirror_lower_triangle<F: Float>(a: ArrayViewMut2<'_, F>) {
 // Block plans and panels
 // ---------------------------------------------------------------------------
 //
-// The blocked kernels (the dense sandwich, the sparse x dense sandwich and
-// the dense matrix-vector products) are written as separate stages: a walk
-// over a plan of [`Blocks`], which fixes the order of the blocks and which
-// level of the walk the threads split ([`for_each`]); a packing stage, which
-// makes the dense operand of one block contiguous ([`Indices::pack`]); and
-// the arithmetic kernel, which only ever sees slices. The order in which the
-// blocks contribute to an entry of the result is fixed by the plan and the
-// split, so the results are deterministic for a given thread count.
+// The blocked kernels (the dense sandwich and the dense matrix-vector
+// products) are written as separate stages: a walk over a plan of [`Blocks`],
+// which fixes the order of the blocks and which level of the walk the threads
+// split ([`for_each`]); a packing stage, which makes the dense operand of one
+// block contiguous ([`Indices::pack`]); and the arithmetic kernel, which
+// only ever sees slices. The order in which the blocks contribute to an entry
+// of the result is fixed by the plan and the split, so the results are
+// deterministic for a given thread count.
 
 /// The block plan of one axis: the index range `start..end` cut into
 /// consecutive blocks of `step` indices, the last one possibly shorter.

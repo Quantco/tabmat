@@ -27,10 +27,8 @@
 //! worker), then every nonzero `A[k, i]` of the block adds
 //! `A[k, i] * R[k, :]` into row `i` of the worker's private copy of the
 //! result, an axpy over the dense columns written with `pulp` (portable SIMD
-//! with runtime dispatch). The workers split the
-//! row blocks statically, like the OpenMP loop of the C++ version, and their
-//! copies are summed in worker order ([`partial_sums`]) instead of with
-//! atomic adds, so the result does not depend on thread timing.
+//! with runtime dispatch). The workers split the row blocks statically and
+//! their copies are summed in worker order ([`partial_sums`]).
 
 use std::borrow::Cow;
 use std::ops::Range;
@@ -64,7 +62,7 @@ const NONE: u32 = u32::MAX;
 // ---------------------------------------------------------------------------
 
 /// A compressed sparse matrix: `indptr[p]..indptr[p + 1]` are the entries
-/// of the compressed row (CSR) or column (CSC) `p` of the `n_major`, with
+/// of the compressed row (CSR) or column (CSC) `p`, one of `n_major`, with
 /// `indices` their column (CSR) or row (CSC) out of `n_minor` and `data`
 /// their value. The arrays are as Python passed them: each kernel checks
 /// the structure ([`Self::check`]) before it reads it.
@@ -183,8 +181,8 @@ fn position_map(sel: Indices<'_>, len: usize) -> Vec<u32> {
 /// accumulated into `out[j, i]`: the lower triangle, which is then mirrored.
 /// The rows of the result are independent, so they are computed in
 /// parallel. The rows are looked up in a mask and the columns in a map from
-/// a column to its position in `cols` (or `NONE`), built for all rows or
-/// columns as for a list of them.
+/// a column to its position in `cols` (or `NONE`), whether or not the axis
+/// is restricted.
 pub fn sandwich<I: Index, F: Float>(
     a: Compressed<'_, I, F>,
     at: Compressed<'_, I, F>,
@@ -254,8 +252,8 @@ pub fn sandwich<I: Index, F: Float>(
 
 /// Packs `d[row] * (B[row, col] - mu[col])` for the rows `rows` and the
 /// columns `cols` into `dst`, row-major with `stride` entries per row, for
-/// `mu` the center of `B` as a vector (zeros without a center): the
-/// d-scaled, centered dense block of one step of `sandwich_dense`.
+/// `mu` the center of `B` as a vector (zeros without a center): the panel
+/// `R` of one block of `sandwich_dense`.
 ///
 /// A range of columns is walked as it is, a list gathered through.
 ///
@@ -300,11 +298,10 @@ unsafe fn pack_rows<F: Float>(
     }
 }
 
-/// The arithmetic of one `(Rk, Cj)` step of `sandwich_dense`, as the
-/// operation `pulp` dispatches to the instruction set detected at run time:
-/// every nonzero `A[k, i]` of the block's rows `rows` adds `A[k, i] * R[k, :]`
-/// to row `i` of `outtemp` (columns `cj`), an axpy over the packed panel `r`
-/// of the d-scaled, centered dense block.
+/// The arithmetic of one block of `sandwich_dense`, as the operation `pulp`
+/// dispatches to the instruction set detected at run time: every nonzero
+/// `A[k, i]` of the block's rows `rows` adds `A[k, i] * R[k, :]` to row `i`
+/// of `outtemp` (columns `cj`), with `r` the packed panel `R`.
 struct CsrDenseBlock<'a, I, F> {
     a: Compressed<'a, I, F>,
     rows: Indices<'a>,
@@ -350,9 +347,9 @@ impl<I: Index, F: SimdFloat> WithSimd for CsrDenseBlock<'_, I, F> {
 /// strided view with an optional center. `b` and `d` have an entry per row
 /// of `A`. An index outside `A` or `B`, or a malformed `a`, is an error.
 ///
-/// The rows and the columns of `b` are walked as lists and the columns of
-/// `a` looked up in a map from a column to its position in `a_cols` (or
-/// `NONE`), built for all rows or columns as for a list of them.
+/// The algorithm is described in the module documentation. The columns of
+/// `a` are looked up in a map from a column to its position in `a_cols` (or
+/// `NONE`), whether or not they are restricted.
 pub fn sandwich_dense<I: Index, F: SimdFloat>(
     a: Compressed<'_, I, F>,
     b: Centered<'_, F>,
@@ -386,9 +383,8 @@ pub fn sandwich_dense<I: Index, F: SimdFloat>(
         None => Cow::Owned(vec![F::default(); b.ncols()]),
     };
 
-    // The block plan: the row blocks Rk, split statically between the
-    // workers (OpenMP's static schedule), each accumulating into its own
-    // copy of out, and within each the dense column blocks Cj.
+    // The row blocks are split statically between the workers, each with
+    // its own panel; within a row block, the dense column blocks.
     let x_rows = Blocks::new(0..rows.len(), ROW_BLOCK);
     let b_blocks = Blocks::new(0..b_cols.len(), DENSE_COL_BLOCK);
     let n_workers = x_rows.len().min(rayon::current_num_threads()).max(1);
@@ -820,8 +816,8 @@ mod tests {
                 weighted_square_sums(a, &d, &mut out_t).unwrap();
             });
             let exp_r1: Vec<f64> = exp_csr.iter().map(|x| x + 1.0).collect();
-            assert_close(&out_r, &exp_r1, 1e-12, "csr_matvec_unrestricted");
-            assert_close(&out_c, &exp_csc, 1e-12, "csc_rmatvec_unrestricted");
+            assert_close(&out_r, &exp_r1, 1e-12, "matvec of everything");
+            assert_close(&out_c, &exp_csc, 1e-12, "transpose_matvec of everything");
             assert_close(&out_t, &exp_wss, 1e-12, "weighted_square_sums");
         }
     }

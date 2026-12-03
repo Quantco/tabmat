@@ -2,10 +2,6 @@
 //! columns of a column subset each sub-matrix owns ([`split_col_subsets`]),
 //! and whether an index array is sorted ([`is_sorted`]).
 
-// ---------------------------------------------------------------------------
-// SplitMatrix column bookkeeping
-// ---------------------------------------------------------------------------
-
 /// For a `SplitMatrix` whose sub-matrices own the (sorted) global columns
 /// `indices[i]`, and a sorted column subset `cols`: the positions in `cols`
 /// of the columns of each sub-matrix (`subset_cols_indices`) and the
