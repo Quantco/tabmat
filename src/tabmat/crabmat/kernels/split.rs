@@ -4,11 +4,11 @@
 //!
 //! A categorical matrix is stored as one `int32` index per row, giving the
 //! column of that row's single nonzero entry (`-1` for a missing value). As
-//! in `categorical.rs`, each sandwich kernel comes in a plain and a
-//! "complex" flavour: the complex one subtracts `drop_first` from the index
-//! and skips rows whose adjusted column is negative (dropped reference
-//! category or missing value), the plain one has no check at all. Both are
-//! one kernel specialised through the `MAY_SKIP` const generic.
+//! in `categorical.rs`, each sandwich kernel is specialised through the
+//! `MAY_SKIP` const generic: with it, the category is shifted down by one
+//! for a dropped first category and rows whose column comes out negative
+//! (the dropped category, or a missing value) are skipped; without it the
+//! category is the column, with no check at all.
 //!
 //! The sandwich products scatter `d[k]` (times a row of the dense matrix)
 //! into the result row of each selected row's category. They are
@@ -19,7 +19,8 @@
 //! sub-chunks ([`checked_chunks`]) and then load the rows' data without
 //! checks, since a check per load cost up to 50% in the kernels whose result
 //! fits the cache, and a validation pass over the whole array cost 20% of
-//! memory traffic in the parallel, bandwidth-bound case.
+//! memory traffic in the parallel, bandwidth-bound case. The categories are
+//! checked row by row, as they are read.
 
 use super::{category_column, checked_chunks, row_partials, Centered, Float, IndexError};
 
@@ -27,10 +28,10 @@ use super::{category_column, checked_chunks, row_partials, Centered, Float, Inde
 // sandwich_cat_dense: cat.T @ diag(d) @ (mat_j - center)[:, j_cols]
 // ---------------------------------------------------------------------------
 
-/// `res[k * nj + j] += d[k] * (mat_j[k, j_cols[j]] - mu[j_cols[j]])` for one
-/// row `k`, `mu` the center vector or `None`. Two instantiations, so that
-/// the uncentered product does not subtract zeros in its inner loop (which
-/// measured 25% slower on a 5-column `mat_j`).
+/// `out_row[j] += dk * (mat_j[k, j_cols[j]] - mu[j_cols[j]])` for one row
+/// `k`, `mu` the center vector (unused without `CENTERED`). Two
+/// instantiations, so that the uncentered product does not subtract zeros in
+/// its inner loop (which measured 25% slower on a 5-column `mat_j`).
 ///
 /// # Safety
 /// `k` is a row of `mat_j`, every entry of `j_cols` a column, and `mu`
@@ -42,9 +43,9 @@ unsafe fn add_row<F: Float, const CENTERED: bool>(
     k: usize,
     dk: F,
     j_cols: &[i32],
-    res_row: &mut [F],
+    out_row: &mut [F],
 ) {
-    for (dst, &j) in res_row.iter_mut().zip(j_cols) {
+    for (dst, &j) in out_row.iter_mut().zip(j_cols) {
         let j = j as usize;
         // SAFETY: the caller's contract.
         let v = unsafe { mat_j.get(k, j) };
@@ -57,11 +58,11 @@ unsafe fn add_row<F: Float, const CENTERED: bool>(
     }
 }
 
-/// `res[cat[k], :] += d[k] * (mat_j - center)[k, j_cols]` over the rows `k`
+/// `out[cat[k], :] += d[k] * (mat_j - center)[k, j_cols]` over the rows `k`
 /// in `rows`, for `mat_j` any strided view with an optional per-column
-/// center. `res` is `i_ncol x len(j_cols)`, row-major and zeroed; `j_cols`
-/// has been checked against the columns of `mat_j`, `rows` and the
-/// categories are checked chunk by chunk.
+/// center. `out` is `i_ncol x len(j_cols)`, row-major and zeroed; `j_cols`
+/// has been checked against the columns of `mat_j`, `rows` is checked chunk
+/// by chunk and the categories row by row.
 pub fn sandwich_cat_dense<F: Float, const MAY_SKIP: bool>(
     mat_j: Centered<'_, F>,
     indices: &[i32],
@@ -69,15 +70,15 @@ pub fn sandwich_cat_dense<F: Float, const MAY_SKIP: bool>(
     rows: &[i32],
     j_cols: &[i32],
     drop_first: bool,
-    res: &mut [F],
+    out: &mut [F],
 ) -> Result<(), IndexError> {
     let nj = j_cols.len();
     let n_rows = indices.len().min(d.len()).min(mat_j.nrows());
-    let n_cats = res.len() / nj.max(1);
+    let n_cats = out.len() / nj.max(1);
     let centered = mat_j.center.is_some();
     let mu = mat_j.center.unwrap_or(&[]);
     let category = IndexError::new("category", n_cats);
-    row_partials(rows.len(), res, move |r, res| {
+    row_partials(rows.len(), out, move |r, out| {
         for rows in checked_chunks(&rows[r], n_rows, "row") {
             for &k in rows? {
                 let k = k as usize;
@@ -92,11 +93,11 @@ pub fn sandwich_cat_dense<F: Float, const MAY_SKIP: bool>(
                 if i >= n_cats {
                     return Err(category);
                 }
-                let res_row = &mut res[i * nj..(i + 1) * nj];
+                let out_row = &mut out[i * nj..(i + 1) * nj];
                 if centered {
-                    unsafe { add_row::<F, true>(mat_j, mu, k, dk, j_cols, res_row) };
+                    unsafe { add_row::<F, true>(mat_j, mu, k, dk, j_cols, out_row) };
                 } else {
-                    unsafe { add_row::<F, false>(mat_j, mu, k, dk, j_cols, res_row) };
+                    unsafe { add_row::<F, false>(mat_j, mu, k, dk, j_cols, out_row) };
                 }
             }
         }
@@ -108,7 +109,7 @@ pub fn sandwich_cat_dense<F: Float, const MAY_SKIP: bool>(
 // sandwich_cat_cat: cat_i.T @ diag(d) @ cat_j
 // ---------------------------------------------------------------------------
 
-/// `res[cat_i[k], cat_j[k]] += d[k]` over the rows `k` in `rows`. `res` is
+/// `out[cat_i[k], cat_j[k]] += d[k]` over the rows `k` in `rows`. `out` is
 /// `i_ncol x j_ncol`, row-major and zeroed; the categories are checked in
 /// the loop.
 #[allow(clippy::too_many_arguments)]
@@ -120,13 +121,13 @@ pub fn sandwich_cat_cat<F: Float, const MAY_SKIP: bool>(
     j_ncol: usize,
     i_drop_first: bool,
     j_drop_first: bool,
-    res: &mut [F],
+    out: &mut [F],
 ) -> Result<(), IndexError> {
     let n_rows = i_indices.len().min(j_indices.len()).min(d.len());
-    let i_ncol = res.len() / j_ncol.max(1);
+    let i_ncol = out.len() / j_ncol.max(1);
     let i_cat = IndexError::new("category", i_ncol);
     let j_cat = IndexError::new("category", j_ncol);
-    row_partials(rows.len(), res, move |r, res| {
+    row_partials(rows.len(), out, move |r, out| {
         for rows in checked_chunks(&rows[r], n_rows, "row") {
             for &k in rows? {
                 let k = k as usize;
@@ -153,7 +154,7 @@ pub fn sandwich_cat_cat<F: Float, const MAY_SKIP: bool>(
                 if j >= j_ncol {
                     return Err(j_cat);
                 }
-                res[i * j_ncol + j] += dk;
+                out[i * j_ncol + j] += dk;
             }
         }
         Ok(())
@@ -189,7 +190,7 @@ pub fn sandwich_cat_cat_limited_rows_cols(
             .ok_or(IndexError::new("column", j_ncol))? = true;
     }
     let n_rows = i_indices.len().min(j_indices.len()).min(d.len());
-    let mut res = vec![0.0f64; i_ncol * j_ncol];
+    let mut out = vec![0.0f64; i_ncol * j_ncol];
     for &k in rows {
         let k = k as usize;
         if k >= n_rows {
@@ -199,11 +200,11 @@ pub fn sandwich_cat_cat_limited_rows_cols(
         if i_included.get(i).copied().unwrap_or(false) {
             let j = j_indices[k] as usize;
             if j_included.get(j).copied().unwrap_or(false) {
-                res[i * j_ncol + j] += d[k];
+                out[i * j_ncol + j] += d[k];
             }
         }
     }
-    Ok(res)
+    Ok(out)
 }
 
 // ---------------------------------------------------------------------------
@@ -307,24 +308,24 @@ mod tests {
                     for threads in THREADS {
                         let mut first = None;
                         for _ in 0..2 {
-                            let mut res = vec![0.0; i_ncol * j_ncol];
+                            let mut out = vec![0.0; i_ncol * j_ncol];
                             with_threads(threads, || {
                                 if drop == 1 {
                                     sandwich_cat_cat::<f64, true>(
-                                        &i_idx, &j_idx, &d, rows, j_ncol, true, true, &mut res,
+                                        &i_idx, &j_idx, &d, rows, j_ncol, true, true, &mut out,
                                     )
                                     .unwrap()
                                 } else {
                                     sandwich_cat_cat::<f64, false>(
-                                        &i_idx, &j_idx, &d, rows, j_ncol, false, false, &mut res,
+                                        &i_idx, &j_idx, &d, rows, j_ncol, false, false, &mut out,
                                     )
                                     .unwrap()
                                 }
                             });
-                            assert_close(&res, &exp_cc, 1e-12, "cat_cat");
+                            assert_close(&out, &exp_cc, 1e-12, "cat_cat");
                             match &first {
-                                None => first = Some(res),
-                                Some(f) => assert!(*f == res, "run-to-run difference"),
+                                None => first = Some(out),
+                                Some(f) => assert!(*f == out, "run-to-run difference"),
                             }
                         }
                     }
@@ -350,24 +351,24 @@ mod tests {
                             for threads in THREADS {
                                 let mut first = None;
                                 for _ in 0..2 {
-                                    let mut res = vec![0.0; i_ncol * nj];
+                                    let mut out = vec![0.0; i_ncol * nj];
                                     with_threads(threads, || {
                                         if drop == 1 {
                                             sandwich_cat_dense::<f64, true>(
-                                                op, &i_idx, &d, rows, j_cols, true, &mut res,
+                                                op, &i_idx, &d, rows, j_cols, true, &mut out,
                                             )
                                             .unwrap()
                                         } else {
                                             sandwich_cat_dense::<f64, false>(
-                                                op, &i_idx, &d, rows, j_cols, false, &mut res,
+                                                op, &i_idx, &d, rows, j_cols, false, &mut out,
                                             )
                                             .unwrap()
                                         }
                                     });
-                                    assert_close(&res, &exp, 1e-12, &format!("cat_dense {name}"));
+                                    assert_close(&out, &exp, 1e-12, &format!("cat_dense {name}"));
                                     match &first {
-                                        None => first = Some(res),
-                                        Some(f) => assert!(*f == res, "run-to-run difference"),
+                                        None => first = Some(out),
+                                        Some(f) => assert!(*f == out, "run-to-run difference"),
                                     }
                                 }
                             }
@@ -377,7 +378,7 @@ mod tests {
                 if drop == 0 {
                     let i_cols = rng.subset(i_ncol);
                     let j_cols = rng.subset(j_ncol);
-                    let res = sandwich_cat_cat_limited_rows_cols(
+                    let out = sandwich_cat_cat_limited_rows_cols(
                         &i_idx, &j_idx, &d, &sub_rows, i_ncol, j_ncol, &i_cols, &j_cols,
                     )
                     .unwrap();
@@ -388,7 +389,7 @@ mod tests {
                             exp[i * j_ncol + j] += d[k as usize];
                         }
                     }
-                    assert_close(&res, &exp, 1e-12, "limited");
+                    assert_close(&out, &exp, 1e-12, "limited");
                 }
             }
         }
@@ -402,7 +403,7 @@ mod tests {
             center: None,
         };
         let d = [1.0; 3];
-        let mut res = vec![0.0; 4];
+        let mut out = vec![0.0; 4];
         assert!(sandwich_cat_dense::<f64, false>(
             op,
             &[0, 1, 1],
@@ -410,7 +411,7 @@ mod tests {
             &[0, 5],
             &[0, 1],
             false,
-            &mut res
+            &mut out
         )
         .is_err());
         assert!(sandwich_cat_dense::<f64, false>(
@@ -420,7 +421,7 @@ mod tests {
             &[0, 1, 2],
             &[0, 1],
             false,
-            &mut res
+            &mut out
         )
         .is_err());
         assert!(sandwich_cat_cat::<f64, false>(
@@ -431,7 +432,7 @@ mod tests {
             2,
             false,
             false,
-            &mut res
+            &mut out
         )
         .is_err());
         // j out of range although i * j_ncol + j is inside the result
@@ -443,7 +444,7 @@ mod tests {
             2,
             false,
             false,
-            &mut res
+            &mut out
         )
         .is_err());
         assert!(sandwich_cat_cat::<f64, false>(
@@ -454,7 +455,7 @@ mod tests {
             2,
             false,
             false,
-            &mut res
+            &mut out
         )
         .is_err());
         assert!(sandwich_cat_cat_limited_rows_cols(

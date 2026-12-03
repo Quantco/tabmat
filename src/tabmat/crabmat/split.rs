@@ -60,16 +60,16 @@ fn sandwich_cat_dense<'py>(
             .map(|c| vector::<F>(c, mat_j.shape()[1], "dense_center"))
             .transpose()?;
         let nj = j_cols.len();
-        let mut res = vec![F::default(); i_ncol * nj];
+        let mut out = vec![F::default(); i_ncol * nj];
         if !d.is_empty() && !rows.is_empty() && nj > 0 && i_ncol > 0 {
             check_indices(&j_cols, mat_j.shape()[1], "column")?;
             let center = center.as_ref().map(|c| ro_slice(c));
             let mat_j = Centered { x: mat_j.as_array(), center: center.as_deref() };
             py.detach(|| {
-                with_may_skip!(may_skip, MAY_SKIP => kernels::sandwich_cat_dense::<F, MAY_SKIP>(mat_j, &indices, &d, &rows, &j_cols, drop_first, &mut res))
+                with_may_skip!(may_skip, MAY_SKIP => kernels::sandwich_cat_dense::<F, MAY_SKIP>(mat_j, &indices, &d, &rows, &j_cols, drop_first, &mut out))
             })?;
         }
-        Ok(into_array2(py, (i_ncol, nj), res).into_any())
+        Ok(into_array2(py, (i_ncol, nj), out).into_any())
     })
 }
 
@@ -99,13 +99,13 @@ fn sandwich_cat_cat<'py>(
     for_float!(d, "d", F => {
         let d = d.extract::<PyReadonlyArray1<F>>()?;
         let d = ro_slice(&d);
-        let mut res = vec![F::default(); i_ncol * j_ncol];
-        if !rows.is_empty() && !res.is_empty() {
+        let mut out = vec![F::default(); i_ncol * j_ncol];
+        if !rows.is_empty() && !out.is_empty() {
             py.detach(|| {
-                with_may_skip!(may_skip, MAY_SKIP => kernels::sandwich_cat_cat::<F, MAY_SKIP>(&i_indices, &j_indices, &d, &rows, j_ncol, i_drop_first, j_drop_first, &mut res))
+                with_may_skip!(may_skip, MAY_SKIP => kernels::sandwich_cat_cat::<F, MAY_SKIP>(&i_indices, &j_indices, &d, &rows, j_ncol, i_drop_first, j_drop_first, &mut out))
             })?;
         }
-        Ok(into_array2(py, (i_ncol, j_ncol), res).into_any())
+        Ok(into_array2(py, (i_ncol, j_ncol), out).into_any())
     })
 }
 
@@ -132,12 +132,12 @@ fn _sandwich_cat_cat_limited_rows_cols<'py>(
     let rows = ro_slice(&rows);
     let i_cols = ro_slice(&i_cols);
     let j_cols = ro_slice(&j_cols);
-    let res = py.detach(|| {
+    let out = py.detach(|| {
         kernels::sandwich_cat_cat_limited_rows_cols(
             &i_indices, &j_indices, &d, &rows, i_ncol, j_ncol, &i_cols, &j_cols,
         )
     })?;
-    Ok(into_array2(py, (i_ncol, j_ncol), res))
+    Ok(into_array2(py, (i_ncol, j_ncol), out))
 }
 
 /// A list of `int32` arrays, one per sub-matrix of a `SplitMatrix`.
