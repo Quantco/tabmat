@@ -254,7 +254,8 @@ unsafe fn add_row<F: Float, const CENTERED: bool>(
 /// for each of the `i_ncol` categories.
 ///
 /// # Safety
-/// Every `row` is a row of `mat_j` and every entry of `j_cols` a column.
+/// Every `row` is a row of `mat_j`, every entry of `j_cols` a column, and
+/// the center of `mat_j` (if any) has an entry per column.
 #[inline(always)]
 unsafe fn scatter_rows<F: Float, const MAY_SKIP: bool>(
     gathered: impl Iterator<Item = (usize, i32, F)>,
@@ -312,6 +313,13 @@ pub fn sandwich_cat_dense<F: Float, const MAY_SKIP: bool>(
 ) -> Result<Array2<F>, IndexError> {
     assert_eq!(d.len(), indices.len(), "d has an entry per row");
     assert_eq!(mat_j.nrows(), indices.len(), "mat_j has a row per row");
+    if let Some(center) = mat_j.center {
+        assert_eq!(
+            center.len(),
+            mat_j.ncols(),
+            "the center has an entry per column of mat_j"
+        );
+    }
     j_cols.check(mat_j.ncols(), "column")?;
     let mut result = Array2::from_elem((i_ncol, j_cols.len()), F::default());
     if rows.len() == 0 || j_cols.len() == 0 || i_ncol == 0 {
@@ -337,7 +345,8 @@ pub fn sandwich_cat_dense<F: Float, const MAY_SKIP: bool>(
                 .zip(&indices[start..end])
                 .zip(&d[start..end])
                 .map(|((k, &index), &dk)| (k, index, dk));
-            // SAFETY: the range of rows and `j_cols` were checked above.
+            // SAFETY: the range of rows and `j_cols` were checked above,
+            // and the length of the center asserted.
             unsafe { scatter_rows::<F, MAY_SKIP>(gathered, mat_j, j_cols, out, i_ncol, drop_first) }
         }
         Indices::Listed(rows) => {
@@ -345,7 +354,7 @@ pub fn sandwich_cat_dense<F: Float, const MAY_SKIP: bool>(
                 // SAFETY (the loads here and in `scatter_rows`): the chunk
                 // of `rows` was just checked against the lengths of
                 // `indices` and `d` and the rows of `mat_j`; `j_cols` was
-                // checked above.
+                // checked above, and the length of the center asserted.
                 let gathered = rows?.iter().map(|&k| {
                     let k = k as usize;
                     unsafe { (k, *indices.get_unchecked(k), *d.get_unchecked(k)) }
@@ -1135,6 +1144,18 @@ mod tests {
         );
         // nothing to compute: no check of the categories
         assert!(run(&[0, 9, 0], good, Indices::Listed(&[]), cats, cols).is_ok());
+    }
+
+    #[test]
+    #[should_panic(expected = "the center has an entry per column of mat_j")]
+    fn sandwich_cat_dense_asserts_the_length_of_the_center() {
+        let x = Array2::<f64>::ones((2, 3));
+        let mat_j = Centered {
+            x: x.view(),
+            center: Some(&[0.5]),
+        };
+        let (rows, j_cols) = (Indices::all(2), Indices::all(3));
+        let _ = sandwich_cat_dense::<f64, false>(mat_j, &[0, 1], 2, &[1.0; 2], rows, j_cols, false);
     }
 
     #[test]

@@ -395,6 +395,13 @@ pub fn sandwich_dense<I: Index, F: SimdFloat>(
     let n = a.n_major;
     assert_eq!(b.nrows(), n, "b has an entry per row of A");
     assert_eq!(d.len(), n, "d has an entry per row of A");
+    if let Some(center) = b.center {
+        assert_eq!(
+            center.len(),
+            b.ncols(),
+            "the center has an entry per column of b"
+        );
+    }
     a.check()?;
     rows.check(n, "row")?;
     a_cols.check(a.n_minor, "A column")?;
@@ -443,7 +450,7 @@ pub fn sandwich_dense<I: Index, F: SimdFloat>(
                 // packing column by column did).
                 // SAFETY: `rows` was checked against the rows of `a`, which
                 // `b` has, `b_cols` against the columns of `b`, and `mu` has
-                // an entry per column of `b`.
+                // an entry per column of `b` (asserted for a center).
                 let cols = b_cols.part(cj.clone());
                 unsafe { pack_rows(b, rows, cols, d, &mu, &mut panel, DENSE_COL_BLOCK) };
                 arch.dispatch(CsrDenseBlock {
@@ -613,7 +620,9 @@ fn add_dots<I: Index, F: Float, M: Iterator<Item = usize>, const MASKED: bool>(
 }
 
 /// `out[j] = sum_i weights[i] * X[i, j]**2` for `x` the CSC representation
-/// of `X`: `out` has one entry per column of `X`, `weights` per row. The
+/// of `X` with every entry stored once (two stored entries for the same
+/// `X[i, j]` are squared separately instead of being summed first): `out`
+/// has one entry per column of `X`, `weights` per row. The
 /// O(1) structure of `x` is checked up front, the stored indices against
 /// `weights` and the order of `indptr` in the loop.
 pub fn weighted_square_sums<I: Index, F: Float>(
@@ -1061,6 +1070,27 @@ mod tests {
         let (rows, cols) = (Indices::Listed(&[3, 0]), Indices::all(3).part(1..3));
         unsafe { pack_rows(op, rows, cols, &d, &center, &mut block, 2) };
         assert_eq!(block, [1000.0 * 8.0, 1000.0 * 8.0, -1.0, -1.0]);
+    }
+
+    #[test]
+    #[should_panic(expected = "the center has an entry per column of b")]
+    fn sandwich_dense_asserts_the_length_of_the_center() {
+        // diag(1, 2) in CSR and a 2 x 3 dense operand with a center of one
+        // entry, which the packing would otherwise read out of bounds
+        let a = Compressed {
+            data: &[1.0, 2.0],
+            indices: &[0i32, 1],
+            indptr: &[0i32, 1, 2],
+            n_major: 2,
+            n_minor: 2,
+        };
+        let x = Array2::<f64>::ones((2, 3));
+        let b = Centered {
+            x: x.view(),
+            center: Some(&[0.5]),
+        };
+        let (rows, a_cols, b_cols) = (Indices::all(2), Indices::all(2), Indices::all(3));
+        let _ = sandwich_dense(a, b, &[1.0; 2], rows, a_cols, b_cols);
     }
 
     #[test]
