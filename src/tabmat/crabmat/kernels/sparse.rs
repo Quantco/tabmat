@@ -1020,7 +1020,7 @@ mod tests {
             n_minor: 3,
         };
         let (v2, v3) = ([1.0, 10.0], [1.0, 10.0, 100.0]);
-        // a listed row twice adds twice, in any order
+        // a row listed twice gets its product once, in any order
         let mut out = [0.5; 3];
         matvec(
             csr,
@@ -1030,7 +1030,7 @@ mod tests {
             &mut out,
         )
         .unwrap();
-        assert_eq!(out, [0.5 + 21.0, 0.5, 0.5 + 8.0]);
+        assert_eq!(out, [0.5 + 21.0, 0.5, 0.5 + 4.0]);
         // a part of the rows, only the second column
         let mut out = [0.5; 3];
         let part = Indices::Range { start: 1, end: 3 };

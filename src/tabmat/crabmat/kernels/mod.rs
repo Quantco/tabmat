@@ -661,8 +661,12 @@ impl<'a> Indices<'a> {
 }
 
 /// Lets `product` add its result, which has an entry per index of
-/// `indices`, to those entries of `out`: to `out` itself for a range, by
-/// way of a buffer for a list, which may name an entry more than once.
+/// `indices`, to those entries of `out` as numpy's `out[indices] += result`
+/// does: an entry that a list names more than once receives its product
+/// once. A range is added to `out` itself. A list goes through a zeroed
+/// buffer, which takes in the listed entries of `out`, all read before any
+/// is written, and is then stored back; `product` gives equal indices equal
+/// entries, so a repeated index is stored the same sum each time.
 pub fn add_at<F: Float, E>(
     indices: Indices<'_>,
     out: &mut [F],
@@ -673,8 +677,11 @@ pub fn add_at<F: Float, E>(
         Indices::Listed(indices) => {
             let mut selected = vec![F::default(); indices.len()];
             product(&mut selected)?;
+            for (value, &i) in selected.iter_mut().zip(indices) {
+                *value += out[i.as_usize()];
+            }
             for (&i, value) in indices.iter().zip(selected) {
-                out[i.as_usize()] += value;
+                out[i.as_usize()] = value;
             }
             Ok(())
         }
@@ -1191,7 +1198,7 @@ mod tests {
         assert!(!Indices::all(3).is_all(4) && !range.is_all(2) && !listed.is_all(3));
         assert_eq!(listed.mask(3), [true, false, true]);
         assert_eq!(range.mask(4), [false, true, true, false]);
-        // a listed index twice gets its product twice; a failure leaves a
+        // a listed index twice gets its product once; a failure leaves a
         // listed `out` as it was
         let ones = |part: &mut [f64]| {
             part.iter_mut().for_each(|p| *p += 1.0);
@@ -1200,9 +1207,25 @@ mod tests {
         let mut out = [0.5; 4];
         add_at(listed, &mut out[..3], ones).unwrap();
         add_at(range, &mut out, ones).unwrap();
-        assert_eq!(out, [1.5, 1.5, 3.5, 0.5]);
+        assert_eq!(out, [1.5, 1.5, 2.5, 0.5]);
         assert_eq!(add_at(listed, &mut out, |_| Err(7)), Err(7));
-        assert_eq!(out, [1.5, 1.5, 3.5, 0.5]);
+        assert_eq!(out, [1.5, 1.5, 2.5, 0.5]);
+    }
+
+    #[test]
+    fn adding_at_repeated_unsorted_indices_adds_each_product_once() {
+        // the product of index `i` is `10 * (i + 1)`; out is not zero
+        let listed = [3, 1, 3, 0, 1, 3];
+        let mut out = [0.25, -2.0, 7.0, 100.5];
+        add_at(Indices::Listed(&listed), &mut out, |part: &mut [f64]| {
+            for (p, &i) in part.iter_mut().zip(&listed) {
+                *p += 10.0 * f64::from(i + 1);
+            }
+            Ok::<(), ()>(())
+        })
+        .unwrap();
+        // numpy's `out[listed] += product`
+        assert_eq!(out, [0.25 + 10.0, -2.0 + 20.0, 7.0, 100.5 + 40.0]);
     }
 
     #[test]
