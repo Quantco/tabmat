@@ -476,6 +476,65 @@ def test_sparse_transpose_matvec_follows_the_order_of_all_cols():
     np.testing.assert_allclose(mat.transpose_matvec(v, cols=cols), (A.T @ v)[cols])
 
 
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("restrict_rows", [False, True])
+@pytest.mark.parametrize("with_out", [False, True])
+@pytest.mark.parametrize("n_vectors", [None, 3])
+def test_sparse_transpose_matvec_adds_repeated_cols_once(
+    dtype, restrict_rows, with_out, n_vectors
+):
+    # A column listed more than once gets its product once, like numpy's
+    # `out[cols] += res`, and the result without `out` has it at every
+    # position that lists it.
+    rng = np.random.default_rng(13)
+    n, m = 40, 5
+    A = sp.sparse.random(n, m, density=0.5, format="csc", random_state=rng)
+    A = A.astype(dtype)
+    rows = np.arange(1, n, 3) if restrict_rows else None
+    cols = np.array([2, 0, 2, 4, 0, 2])
+    shape = (n,) if n_vectors is None else (n, n_vectors)
+    v = rng.standard_normal(shape).astype(dtype)
+    out = rng.standard_normal((m,) + shape[1:]).astype(dtype) if with_out else None
+    before = None if out is None else out.astype(np.float64)
+
+    res = SparseMatrix(A).transpose_matvec(v, rows, cols, out)
+
+    r = np.arange(n) if rows is None else rows
+    X = A.toarray().astype(np.float64)
+    product = X[np.ix_(r, cols)].T @ v.astype(np.float64)[r]
+    if out is None:
+        expected = product
+    else:
+        assert res is out
+        expected = before.copy()
+        expected[cols] += product
+    tol = 1e-5 if dtype == np.float32 else 1e-12
+    np.testing.assert_allclose(res, expected, rtol=tol, atol=tol)
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("transpose", [False, True], ids=["matvec", "transpose_matvec"])
+def test_sparse_kernels_add_at_repeated_indices_once(dtype, transpose):
+    # The kernels add to the listed entries of `out` as numpy's
+    # `out[listed] += res` does, also for the rows of `matvec`.
+    rng = np.random.default_rng(14)
+    A = sp.sparse.random(7, 5, density=0.6, format="csr", random_state=rng)
+    A = A.astype(dtype)
+    listed = np.array([4, 1, 4, 0, 4], dtype=np.int32)
+    v = rng.standard_normal(A.shape[0] if transpose else A.shape[1]).astype(dtype)
+    out = rng.standard_normal(A.shape[1] if transpose else A.shape[0]).astype(dtype)
+    expected = out.astype(np.float64)
+    X, v64 = A.toarray().astype(np.float64), v.astype(np.float64)
+    if transpose:
+        sparse.transpose_matvec(A.tocsc(), v, out, cols=listed)
+        expected[listed] += X[:, listed].T @ v64
+    else:
+        sparse.matvec(A, v, out, rows=listed)
+        expected[listed] += X[listed] @ v64
+    tol = 1e-5 if dtype == np.float32 else 1e-12
+    np.testing.assert_allclose(out, expected, rtol=tol, atol=tol)
+
+
 def test_sparse_kernels_reject_a_vector_of_another_dtype():
     X = sp.sparse.random(4, 3, density=0.5, format="csr", dtype=np.float32)
     with pytest.raises(TypeError, match="dtype of the matrix"):
