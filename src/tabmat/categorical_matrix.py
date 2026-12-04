@@ -162,6 +162,7 @@ This is `ext/split/sandwich_cat_dense`
 
 """
 
+import copy as copy_module
 import importlib.util
 import re
 import warnings
@@ -730,9 +731,20 @@ class CategoricalMatrix(MatrixBase):
         return self._to_pandas_categorical()
 
     def astype(self, dtype, order="K", casting="unsafe", copy=True):
-        """Return CategoricalMatrix cast to new type."""
-        self.dtype = np.dtype(dtype)
-        return self
+        """Return CategoricalMatrix cast to new type.
+
+        The original matrix is not modified. With ``copy=True`` the indices are
+        copied; with ``copy=False`` they are shared with the original matrix, and
+        the original is returned if the dtype does not change.
+        """
+        dtype = np.dtype(dtype)
+        if not copy and dtype == self.dtype:
+            return self
+        new = copy_module.copy(self)
+        new.dtype = dtype
+        if copy:
+            new.indices = self.indices.copy()
+        return new
 
     def _get_col_stds(self, weights: np.ndarray, col_means: np.ndarray) -> np.ndarray:
         """Get standard deviations of columns."""
