@@ -390,6 +390,15 @@ def test_astype_does_not_modify_original(copy):
     cat32.sandwich(np.ones(4, dtype=np.float32))
 
 
+def test_astype_copy_owns_its_categories():
+    cat = CategoricalMatrix(np.array([0, 1, 2, 1]))
+    cat32 = cat.astype(np.float32)
+
+    assert cat32.categories is not cat.categories
+    cat32.categories[0] = 99
+    assert cat.categories[0] == 0
+
+
 def test_split_matrix_astype_does_not_modify_original():
     cat = CategoricalMatrix(np.array([0, 1, 2, 1]))
     split = SplitMatrix([DenseMatrix(np.ones((4, 1))), cat])
