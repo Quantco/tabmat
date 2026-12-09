@@ -744,6 +744,7 @@ class CategoricalMatrix(MatrixBase):
         new.dtype = dtype
         if copy:
             new.indices = self.indices.copy()
+            new.categories = self.categories.copy()
         return new
 
     def _get_col_stds(self, weights: np.ndarray, col_means: np.ndarray) -> np.ndarray:
