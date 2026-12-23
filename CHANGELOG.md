@@ -10,6 +10,10 @@ https://semver.org/spec/v2.0.0.html. The most important bits are:
 
 ## 4.3.3 - unreleased
 
+**Bug fix:**
+
+- [`tabmat.from_df`][tabmat.from_df] and [`tabmat.from_pandas`][tabmat.from_pandas] with `cat_position="end"` no longer raise a `ValueError` if a categorical with fewer than `cat_threshold` levels has both dense and sparse levels.
+
 **Other changes:**
 
 - [`tabmat.CategoricalMatrix`][tabmat.CategoricalMatrix] validates indices passed together with `categories` with NumPy's `min` and `max` instead of Python's built-in functions, which makes construction faster for large inputs.
