@@ -288,7 +288,10 @@ class SplitMatrix(MatrixBase):
             return subset_cols_indices, subset_cols, self.shape[1]
 
         cols = set_up_rows_or_cols(cols, self.shape[1])
-        return split_col_subsets(self, cols)
+        # The kernel only walks forward, so it needs increasing columns.
+        order = np.argsort(cols, kind="stable")
+        positions, subset_cols, n_cols = split_col_subsets(self, cols[order])
+        return [order[pos] for pos in positions], subset_cols, n_cols
 
     def astype(self, dtype, order="K", casting="unsafe", copy=True):
         """Return SplitMatrix cast to new type."""
