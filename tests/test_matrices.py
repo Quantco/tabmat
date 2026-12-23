@@ -760,6 +760,30 @@ def test_names_against_expectation():
     ]
 
 
+@pytest.mark.parametrize(
+    "mat",
+    [
+        tm.DenseMatrix(np.array([[1.0, 0, 2], [0, 3, 0], [4, 0, 5], [0, 0, 6]])),
+        tm.SparseMatrix(sps.csc_matrix([[1.0, 0, 2], [0, 3, 0], [4, 0, 5], [0, 0, 6]])),
+        tm.CategoricalMatrix([0, 1, 2, 2]),
+    ],
+    ids=["dense", "sparse", "categorical"],
+)
+@pytest.mark.parametrize("cols", [[2, 1, 0], [2, 0, 1], [2, 0]])
+def test_cols_order(mat, cols):
+    X = mat.toarray()
+    v = np.arange(1.0, 5.0)
+    w = np.arange(1.0, 4.0)
+
+    np.testing.assert_allclose(mat.matvec(w, cols=cols), X[:, cols] @ w[cols])
+    np.testing.assert_allclose(mat.transpose_matvec(v, cols=cols), X[:, cols].T @ v)
+
+    res = mat.sandwich(v, cols=cols)
+    if sps.issparse(res):
+        res = res.toarray()
+    np.testing.assert_allclose(res, X[:, cols].T @ np.diag(v) @ X[:, cols])
+
+
 @pytest.mark.parametrize("mat", get_matrices())
 @pytest.mark.parametrize("missing_prefix", ["_col_", "X"])
 def test_names_getter_setter(mat, missing_prefix):
