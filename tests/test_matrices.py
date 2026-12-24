@@ -1,3 +1,4 @@
+import copy
 import warnings
 
 import numpy as np
@@ -814,6 +815,42 @@ def test_combine_names(mat_1, mat_2):
 
     assert combined.column_names == mat_1.column_names + mat_2.column_names
     assert combined.term_names == mat_1.term_names + mat_2.term_names
+
+
+@pytest.mark.parametrize("mat", get_matrices())
+@pytest.mark.parametrize(
+    "operation",
+    [
+        lambda mat: mat.astype(np.float32),
+        lambda mat: mat.multiply(np.ones(mat.shape[0])),
+        lambda mat: mat[[0, 1], :],
+    ],
+    ids=["astype", "multiply", "rows"],
+)
+def test_names_kept(mat, operation):
+    mat = copy.deepcopy(mat)  # the parametrized matrices are shared between tests
+    mat.column_names = mat.get_names(missing_prefix="col_", type="column")
+    mat.term_names = [f"term_{name}" for name in mat.get_names(type="term")]
+    column_names, term_names = mat.column_names, mat.term_names
+
+    new_mat = operation(mat)
+
+    assert new_mat.column_names == column_names
+    assert new_mat.term_names == term_names
+
+
+@pytest.mark.parametrize("matrix_class", [tm.DenseMatrix, tm.SparseMatrix])
+def test_hstack_names(matrix_class):
+    X = sps.csc_matrix(np.eye(3, 2))
+    if matrix_class is tm.DenseMatrix:
+        X = X.toarray()
+    named = matrix_class(X, column_names=["a", "b"], term_names=["t", "t"])
+
+    stacked = tm.hstack([named, X, named])
+
+    assert isinstance(stacked, matrix_class)
+    assert stacked.column_names == ["a", "b", None, None, "a", "b"]
+    assert stacked.term_names == ["t", "t", None, None, "t", "t"]
 
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])

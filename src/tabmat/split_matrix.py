@@ -38,6 +38,13 @@ def as_tabmat(a: MatrixBase | StandardizedMatrix | np.ndarray | sps.spmatrix):
         raise ValueError(f"Cannot convert type {type(a)} to Matrix.")
 
 
+def _stack_names(matrices) -> dict[str, list[str | None]]:
+    return {
+        "column_names": [name for mat in matrices for name in mat.column_names],
+        "term_names": [name for mat in matrices for name in mat.term_names],
+    }
+
+
 def hstack(tup: Sequence[MatrixBase | np.ndarray | sps.spmatrix]) -> MatrixBase:
     """Stack arrays in sequence horizontally (column wise).
 
@@ -55,9 +62,13 @@ def hstack(tup: Sequence[MatrixBase | np.ndarray | sps.spmatrix]) -> MatrixBase:
         raise ValueError("Need at least one array to concatenate.")
 
     if all(isinstance(mat, SparseMatrix) for mat in matrices):
-        return SparseMatrix(sps.hstack([mat._array for mat in matrices]))
+        return SparseMatrix(
+            sps.hstack([mat._array for mat in matrices]), **_stack_names(matrices)
+        )
     elif all(isinstance(mat, DenseMatrix) for mat in matrices):
-        return DenseMatrix(np.hstack([mat._array for mat in matrices]))
+        return DenseMatrix(
+            np.hstack([mat._array for mat in matrices]), **_stack_names(matrices)
+        )
     else:
         return SplitMatrix(matrices)
 

@@ -371,3 +371,13 @@ def test_vector_buffer_properties(drop_first, dtype, transform, restrict):
         cat.sandwich(transform(vec_n), rows=rows, cols=cols).toarray(),
         cat.sandwich(vec_n, rows=rows, cols=cols).toarray(),
     )
+
+
+def test_row_indexing_keeps_missing_name():
+    cat = CategoricalMatrix(
+        pd.Categorical(["a", None, "b"]),
+        cat_missing_method="convert",
+        cat_missing_name="unknown",
+    )
+    orig = cat[[0, 1], :].recover_orig()
+    np.testing.assert_array_equal(np.ma.getmaskarray(orig), [False, True])
