@@ -8,7 +8,11 @@ https://semver.org/spec/v2.0.0.html. The most important bits are:
 
 # Changelog
 
-## 4.3.3 - unreleased
+## 4.4.0 - unreleased
+
+**New features:**
+
+- Added `row_quadratic_forms` to all matrix classes, which computes `x_i' A x_i` for each row `x_i`, for example for leverages or the variances of linear predictions. It is parallelized and does not expand categorical columns.
 
 **Other changes:**
 

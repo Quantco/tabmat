@@ -288,3 +288,64 @@ def is_sorted(win_integral[:] a):
         if a_ptr[i + 1] < a_ptr[i]:
             return False
     return True
+
+
+cdef extern from "quadratic_helpers.hpp":
+    void _row_quadratic_forms[Int, F](
+        bool, F*, Py_ssize_t, F*, Int*, Int*, Py_ssize_t,
+        const vector[const int*]&, const vector[Py_ssize_t]&, const vector[Py_ssize_t]&,
+        double*, Py_ssize_t, Py_ssize_t, double*
+    ) nogil
+
+
+def row_quadratic_forms(
+    np.ndarray X,
+    const floating[::1] sparse_data,
+    const win_integral[::1] sparse_indices,
+    const win_integral[::1] sparse_indptr,
+    Py_ssize_t n_sparse,
+    list codes,
+    list first,
+    list min_code,
+    const double[:, ::1] A,
+):
+    """x_i' A x_i for each row x_i, see `MatrixBase.row_quadratic_forms`.
+
+    The columns of A are those of the dense `X`, the sparse part (in CSR form) and
+    the categoricals, in this order. `X` and `sparse_data` need the same dtype.
+    """
+    cdef Py_ssize_t n = X.shape[0]
+    out = np.zeros(n)
+    if n == 0 or A.shape[0] == 0:
+        return out
+
+    cdef double[::1] out_view = out
+    cdef bool c_order = X.flags["C_CONTIGUOUS"]
+    if not (c_order or X.flags["F_CONTIGUOUS"]):
+        raise ValueError("The matrix X is not contiguous.")
+
+    cdef floating* data_p = NULL
+    cdef win_integral* indices_p = NULL
+    if sparse_data.shape[0] > 0:
+        data_p = <floating*>&sparse_data[0]
+        indices_p = <win_integral*>&sparse_indices[0]
+
+    cdef vector[const int*] codes_p
+    cdef vector[Py_ssize_t] first_v = first
+    cdef vector[Py_ssize_t] min_code_v = min_code
+    cdef const int[::1] code
+    for code in codes:
+        codes_p.push_back(&code[0])
+
+    cdef Py_ssize_t n_dense = X.shape[1]
+    cdef Py_ssize_t p = A.shape[0]
+    cdef floating* Xp = <floating*>X.data
+    cdef win_integral* indptr_p = <win_integral*>&sparse_indptr[0]
+    cdef double* Ap = <double*>&A[0, 0]
+    cdef double* outp = &out_view[0]
+    with nogil:
+        _row_quadratic_forms(
+            c_order, Xp, n_dense, data_p, indices_p, indptr_p, n_sparse,
+            codes_p, first_v, min_code_v, Ap, p, n, outp
+        )
+    return out

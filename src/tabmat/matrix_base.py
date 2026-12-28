@@ -93,6 +93,76 @@ class MatrixBase(ABC):
         assert center is None
         return self.transpose_matvec(vec, rows, cols, out=out)
 
+    def row_quadratic_forms(self, A: np.ndarray) -> np.ndarray:
+        """
+        Compute the quadratic form `x_i' A x_i` for each row `x_i` of the matrix.
+
+        This is the diagonal of `self @ A @ self.T`. With `A` the inverse of
+        `self.sandwich(d)`, for example, these are the leverages divided by `d`.
+        Categorical columns are not expanded.
+
+        Parameters
+        ----------
+        A: np.ndarray
+            A square matrix with as many rows as the matrix has columns. It does not
+            need to be symmetric.
+
+        Returns
+        -------
+        np.ndarray
+            One value per row, in double precision.
+        """
+        from .categorical_matrix import CategoricalMatrix
+        from .dense_matrix import DenseMatrix
+        from .ext.split import row_quadratic_forms
+        from .sparse_matrix import SparseMatrix
+        from .split_matrix import SplitMatrix
+
+        n, p = self.shape
+        A = np.asarray(A, dtype=np.float64)
+        if A.shape != (p, p):
+            raise ValueError(f"A must have shape {(p, p)}, but it has shape {A.shape}.")
+
+        if isinstance(self, SplitMatrix):
+            parts = list(zip(self.matrices, self.indices))
+        else:
+            parts = [(self, np.arange(p, dtype=np.int64))]
+        dense = [part for part in parts if isinstance(part[0], DenseMatrix)]
+        sparse = [part for part in parts if isinstance(part[0], SparseMatrix)]
+        categorical = [part for part in parts if isinstance(part[0], CategoricalMatrix)]
+        # A SplitMatrix combines its dense and its sparse parts.
+        assert len(dense) <= 1 and len(sparse) <= 1
+
+        dtype = np.result_type(*(mat.dtype for mat, _ in dense + sparse), np.float32)
+        X = dense[0][0].unpack() if dense else np.empty((n, 0))
+        if X.dtype != dtype:
+            X = X.astype(dtype)
+        if sparse:
+            csr = sparse[0][0].array_csr
+            data = csr.data.astype(dtype, copy=False)
+            indices, indptr = csr.indices, csr.indptr
+        else:
+            data = np.empty(0, dtype=dtype)
+            indices, indptr = np.empty(0, dtype=np.int32), np.zeros(1, dtype=np.int32)
+
+        codes, first, min_code = [], [], []
+        start = sum(mat.shape[1] for mat, _ in dense + sparse)
+        for mat, _ in categorical:
+            # With drop_first, category 1 is the first column. Missing values have
+            # the code -1.
+            codes.append(np.ascontiguousarray(mat.indices, dtype=np.int32))
+            first.append(start - int(mat.drop_first))
+            min_code.append(int(mat.drop_first))
+            start += mat.shape[1]
+
+        order = np.concatenate([idx for _, idx in dense + sparse + categorical])
+        A = A[np.ix_(order, order)]
+        A = np.ascontiguousarray((A + A.T) / 2)
+        n_sparse = sparse[0][0].shape[1] if sparse else 0
+        return row_quadratic_forms(
+            X, data, indices, indptr, n_sparse, codes, first, min_code, A
+        )
+
     def __matmul__(self, other):
         """Define the behavior of 'self @ other'."""
         return self.matvec(other)
