@@ -39,6 +39,10 @@ class TabmatMaterializer(FormulaMaterializer):
     REGISTER_INPUTS = ("pandas.core.frame.DataFrame", "pandas.DataFrame")
     REGISTER_OUTPUTS = "tabmat"
 
+    # Transforms can return columns as scipy.sparse.csc_matrix. Lets packages that
+    # define transforms check for this without comparing versions.
+    SUPPORTS_SPARSE_FACTORS = True
+
     @override
     def _init(self):
         self.interaction_separator = self.params.get("interaction_separator", ":")
@@ -68,6 +72,14 @@ class TabmatMaterializer(FormulaMaterializer):
         return self.__data_context
 
     @override
+    def get_model_matrix(self, spec, drop_rows=None, **spec_overrides):
+        # A ModelSpec has a single part, so that no other part of the formula needs
+        # the evaluated factors once its columns have been assembled. They can then
+        # be released early, see `_build_model_matrix`.
+        self.__release_factors = isinstance(spec, ModelSpec)
+        return super().get_model_matrix(spec, drop_rows=drop_rows, **spec_overrides)
+
+    @override
     def _is_categorical(self, values: Any) -> bool:
         if nw.dependencies.is_narwhals_series(values):
             if not values.dtype.is_numeric():
@@ -88,7 +100,13 @@ class TabmatMaterializer(FormulaMaterializer):
             values = drop_nulls(values, indices=drop_rows)
         if isinstance(values, nw.Series):
             values = values.to_numpy().astype(self.dtype)
-        if (values != 0).mean() <= self.sparse_threshold:
+        if sps.issparse(values):
+            # Transforms can return sparse columns, to avoid materializing zeros.
+            values = sps.csc_matrix(values)
+            if values.shape[1] != 1:
+                raise ValueError("Sparse factors must have a single column.")
+            return _InteractableSparseVector(values)
+        if _density(values) <= self.sparse_threshold:
             return _InteractableSparseVector(sps.csc_matrix(values[:, np.newaxis]))
         else:
             return _InteractableDenseVector(values)
@@ -112,22 +130,94 @@ class TabmatMaterializer(FormulaMaterializer):
 
     @override
     def _combine_columns(self, cols, spec, drop_rows):
+        """Concatenate columns into a SplitMatrix.
+
+        `cols` is emptied along the way. Dense columns are copied straight into
+        the array of the result and released one by one, so that the peak memory
+        usage stays close to the size of the result if the caller does not hold
+        on to the columns.
+        """
         # Special case no columns
         if not cols:
             values = np.empty((self.data.shape[0], 0), dtype=self.dtype)
             return DenseMatrix(values)
 
-        # Otherwise, concatenate columns into SplitMatrix
-        return SplitMatrix(
-            [
-                col[1].to_tabmat(
-                    self.dtype,
-                    self.sparse_threshold,
-                    self.cat_threshold,
+        matrices: list[MatrixBase | None] = []
+        indices: list[np.ndarray] = []
+        dense_columns: list[np.ndarray | sps.csc_matrix] = []
+        dense_names: list[str | None] = []
+        dense_indices: list[int] = []
+        dense_slot = None  # Where the dense part goes among the matrices
+        start = 0
+
+        cols.reverse()
+        while cols:
+            vector = cols.pop()[1]
+            if (
+                isinstance(vector, _InteractableDenseVector)
+                and _density(vector.values) > self.sparse_threshold
+            ):
+                # Not converted to a DenseMatrix, which would copy strided columns.
+                parts = [(vector.values[:, np.newaxis], np.zeros(1, dtype=np.int64))]
+                names = [vector.name]
+                width = 1
+            elif (
+                isinstance(vector, _InteractableSparseVector)
+                and _density(vector.values) > self.sparse_threshold
+            ):
+                # Only expanded below, when it is copied into the dense part.
+                parts = [(vector.values, np.zeros(1, dtype=np.int64))]
+                names = [vector.name]
+                width = 1
+            else:
+                matrix = vector.to_tabmat(
+                    self.dtype, self.sparse_threshold, self.cat_threshold
                 )
-                for col in cols
-            ]
-        )
+                names = matrix.get_names()
+                width = matrix.shape[1]
+                if isinstance(matrix, SplitMatrix):
+                    parts = list(zip(matrix.matrices, matrix.indices))
+                else:
+                    parts = [(matrix, np.arange(width, dtype=np.int64))]
+            for part, part_indices in parts:
+                if isinstance(part, DenseMatrix):
+                    part = part.unpack()
+                if isinstance(part, np.ndarray) or sps.issparse(part):
+                    if dense_slot is None:
+                        dense_slot = len(matrices)
+                        matrices.append(None)
+                        indices.append(np.empty(0, dtype=np.int64))
+                    if sps.issparse(part):
+                        dense_columns.append(part)
+                    else:
+                        dense_columns.extend(part[:, j] for j in range(part.shape[1]))
+                    dense_names.extend(names[i] for i in part_indices)
+                    dense_indices.extend(part_indices + start)
+                else:
+                    matrices.append(part)
+                    indices.append(part_indices + start)
+            start += width
+        # These would keep the last columns alive.
+        del vector, parts, part
+        matrix = None
+
+        if dense_slot is not None:
+            # The columns are in increasing order of their indices.
+            dense = np.empty(
+                (dense_columns[0].shape[0], len(dense_columns)),
+                dtype=np.result_type(*(column.dtype for column in dense_columns)),
+                order="F",
+            )
+            dense_columns.reverse()
+            for j in range(dense.shape[1]):
+                column = dense_columns.pop()
+                if not isinstance(column, np.ndarray):
+                    column = column.toarray().ravel()
+                dense[:, j] = column
+            matrices[dense_slot] = DenseMatrix(dense, column_names=dense_names)
+            indices[dense_slot] = np.array(dense_indices, dtype=np.int64)
+
+        return SplitMatrix(matrices, indices)  # type: ignore[arg-type]
 
     # Have to override this because of column names
     # (and possibly intercept later on)
@@ -177,7 +267,7 @@ class TabmatMaterializer(FormulaMaterializer):
 
         # Step 3: Populate remaining model spec fields
         if spec.structure:
-            cols = self._enforce_structure(cols, spec, drop_rows)
+            cols = list(self._enforce_structure(cols, spec, drop_rows))
         else:
             # for term, scoped_terms, columns in spec.structure:
             # expanded_columns = list(
@@ -204,16 +294,21 @@ class TabmatMaterializer(FormulaMaterializer):
             )
 
         # Step 4: Collate factors into one ModelMatrix
+        columns = [
+            (name, values)
+            for term, scoped_terms, scoped_cols in cols
+            for name, values in scoped_cols.items()
+        ]
+        # `_combine_columns` releases columns as soon as they are copied. Drop all
+        # other references to them, so that this frees their memory.
+        del cols, scoped_terms_for_terms
+        term = scoped_terms = scoped_term = None
+        scoped_cols = OrderedDict()
+        if self.__release_factors:
+            self.factor_cache.clear()
+            self.encoded_cache.clear()
         return ModelMatrix(
-            self._combine_columns(
-                [
-                    (name, values)
-                    for term, scoped_terms, scoped_cols in cols
-                    for name, values in scoped_cols.items()
-                ],
-                spec=spec,
-                drop_rows=drop_rows,
-            ),
+            self._combine_columns(columns, spec=spec, drop_rows=drop_rows),
             spec=spec,
         )
 
@@ -291,6 +386,13 @@ class TabmatMaterializer(FormulaMaterializer):
             )
 
 
+def _density(values: np.ndarray | sps.csc_matrix) -> float:
+    """Return the share of nonzero entries of a column."""
+    if isinstance(values, np.ndarray):
+        return float(np.count_nonzero(values)) / max(len(values), 1)
+    return float(values.count_nonzero()) / max(values.shape[0], 1)
+
+
 class _InteractableVector(ABC):
     """Abstract base class for interactable vectors, which are mostly thin
     wrappers over numpy arrays, scipy sparse matrices and pandas categoricals.
@@ -348,7 +450,8 @@ class _InteractableDenseVector(_InteractableVector):
     def __rmul__(self, other):
         if isinstance(other, (int, float)):
             return _InteractableDenseVector(
-                values=self.values * other,
+                # Factors are usually not scaled. Avoid copying them then.
+                values=self.values if other == 1 else self.values * other,
                 name=self.name,
             )
 
@@ -358,7 +461,7 @@ class _InteractableDenseVector(_InteractableVector):
         sparse_threshold: float = 0.1,
         cat_threshold: int = 4,
     ) -> SparseMatrix | DenseMatrix:
-        if (self.values != 0).mean() > sparse_threshold:
+        if _density(self.values) > sparse_threshold:
             return DenseMatrix(self.values, column_names=[self.name])
         else:
             # Columns can become sparser, but not denser through interactions
@@ -384,7 +487,8 @@ class _InteractableSparseVector(_InteractableVector):
     def __rmul__(self, other):
         if isinstance(other, (int, float)):
             return _InteractableSparseVector(
-                values=self.values * other,
+                # Factors are usually not scaled. Avoid copying them then.
+                values=self.values if other == 1 else self.values * other,
                 name=self.name,
             )
 
@@ -393,7 +497,9 @@ class _InteractableSparseVector(_InteractableVector):
         dtype: numpy.typing.DTypeLike = np.float64,
         sparse_threshold: float = 0.1,
         cat_threshold: int = 4,
-    ) -> SparseMatrix:
+    ) -> SparseMatrix | DenseMatrix:
+        if _density(self.values) > sparse_threshold:
+            return DenseMatrix(self.values.toarray(), column_names=[self.name])
         return SparseMatrix(self.values, column_names=[self.name])
 
     def get_names(self) -> list[str]:
@@ -466,7 +572,9 @@ class _InteractableCategoricalVector(_InteractableVector):
             return _InteractableCategoricalVector(
                 categories=self.categories,
                 codes=self.codes,
-                multipliers=self.multipliers * other,
+                multipliers=self.multipliers
+                if other == 1
+                else self.multipliers * other,
                 name=self.name,
             )
 

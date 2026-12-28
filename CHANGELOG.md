@@ -12,6 +12,8 @@ https://semver.org/spec/v2.0.0.html. The most important bits are:
 
 **Other changes:**
 
+- [`tabmat.from_formula`][tabmat.from_formula] needs less memory and time for formulas with many dense columns. Dense columns are copied once, straight into a column-major array, instead of several times, and evaluated factors are released as soon as their columns are copied.
+- Transforms used in formulas can return sparse columns (`scipy.sparse.csc_matrix` with a single column).
 - [`tabmat.CategoricalMatrix`][tabmat.CategoricalMatrix] validates indices passed together with `categories` with NumPy's `min` and `max` instead of Python's built-in functions, which makes construction faster for large inputs.
 
 ## 4.3.2 - 2026-11-20

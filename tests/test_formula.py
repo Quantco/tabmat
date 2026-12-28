@@ -1319,3 +1319,34 @@ class TestFormulaicTests:
         ms2 = pickle.load(o)
         assert isinstance(ms, Structured)
         assert ms2.lhs.formula == ["a"]
+
+
+@pytest.mark.parametrize("density", [0.05, 0.5])
+def test_sparse_factors(density):
+    # Transforms can return sparse columns, which give the same matrix as dense ones.
+    rng = np.random.default_rng(0)
+    n = 200
+    values = rng.normal(size=(n, 3)) * (rng.uniform(size=(n, 3)) < density)
+    df = pd.DataFrame({"x": rng.normal(size=n)})
+
+    def dense(x):
+        return {str(j): values[:, j] for j in range(3)}
+
+    def sparse(x):
+        return {str(j): sps.csc_matrix(values[:, [j]]) for j in range(3)}
+
+    context = {"dense": dense, "sparse": sparse}
+    expected = tm.from_formula("x + dense(x)", df, context=context)
+    result = tm.from_formula("x + sparse(x)", df, context=context)
+    np.testing.assert_array_equal(result.toarray(), expected.toarray())
+    assert [type(m) for m in result.matrices] == [type(m) for m in expected.matrices]
+    again = result.model_spec.get_model_matrix(df, context=context)
+    np.testing.assert_array_equal(again.toarray(), expected.toarray())
+
+
+def test_dense_columns_do_not_alias_the_input():
+    values = np.arange(1.0, 6.0)
+    df = pd.DataFrame({"x": values})
+    result = tm.from_formula("f(x)", df, context={"f": lambda x: values})
+    result.matrices[0].unpack()[:] = 0
+    np.testing.assert_array_equal(values, np.arange(1.0, 6.0))
