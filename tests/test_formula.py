@@ -1319,3 +1319,56 @@ class TestFormulaicTests:
         ms2 = pickle.load(o)
         assert isinstance(ms, Structured)
         assert ms2.lhs.formula == ["a"]
+
+
+@pytest.mark.parametrize("wrapper", ["{}", "C({})"])
+@pytest.mark.parametrize("labels", [None, ["z", "y", "w"]])
+def test_cut_in_formula(wrapper, labels):
+    df = pd.DataFrame({"x": [1.0, 5.0, 12.0, 20.0, 3.0, 11.0]})
+    df["band"] = pd.cut(df["x"], [0, 4, 10, 30], labels=labels)
+    context = {"cut": pd.cut, "labels": labels}
+    term = wrapper.format("cut(x, [0, 4, 10, 30], labels=labels)")
+    result = tm.from_formula(term, df, context=context, ensure_full_rank=True)
+    expected = tm.from_formula(wrapper.format("band"), df, ensure_full_rank=True)
+    np.testing.assert_array_equal(result.toarray(), expected.toarray())
+    # The levels keep their order and are remembered for new data.
+    assert result.column_names == [
+        name.replace(wrapper.format("band"), term) for name in expected.column_names
+    ]
+    new = result.model_spec.get_model_matrix(df.iloc[[3]], context=context)
+    np.testing.assert_array_equal(new.toarray(), result.toarray()[[3]])
+
+
+@pytest.mark.parametrize(
+    "func",
+    [np.asarray, pd.Categorical, lambda x: pd.Series(np.asarray(x)), nw.to_native],
+    ids=["numpy", "categorical", "series", "native"],
+)
+@pytest.mark.parametrize("input", ["pandas", "polars"])
+@pytest.mark.parametrize("column", ["s", "n"])
+def test_C_of_function_result(func, input, column):
+    df = pd.DataFrame({"s": list("bacab"), "n": [2, 10, 3, 10, 2]})
+    data = pl.from_pandas(df) if input == "polars" else df
+    result = tm.from_formula(f"C(func({column}))", data, context={"func": func})
+    expected = pd.get_dummies(df[column]).to_numpy(dtype=float)
+    # Numeric levels are sorted as strings for columns, but as numbers here if the
+    # function returns a categorical, so do not compare the order.
+    np.testing.assert_array_equal(
+        np.unique(result.toarray(), axis=1), np.unique(expected, axis=1)
+    )
+
+
+@pytest.mark.parametrize("wrapper", ["{}", "C({})"])
+def test_cut_with_missing_values(wrapper):
+    df = pd.DataFrame({"x": [1.0, np.nan, 12.0, 5.0]})
+    context = {"cut": pd.cut}
+    formula = wrapper.format("cut(x, [0, 4, 10, 30])")
+    with pytest.raises(ValueError, match="missing"):
+        tm.from_formula(formula, df, context=context)
+    result = tm.from_formula(formula, df, context=context, cat_missing_method="convert")
+    np.testing.assert_array_equal(
+        result.toarray(),
+        [[1, 0, 0, 0], [0, 0, 0, 1], [0, 0, 1, 0], [0, 1, 0, 0]],
+    )
+    dropped = tm.from_formula(formula, df, context=context, na_action="drop")
+    np.testing.assert_array_equal(dropped.toarray(), [[1, 0, 0], [0, 0, 1], [0, 1, 0]])
