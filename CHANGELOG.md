@@ -10,6 +10,10 @@ https://semver.org/spec/v2.0.0.html. The most important bits are:
 
 ## 4.3.3 - unreleased
 
+**Bug fix:**
+
+- Formulas now support categorical terms whose values are computed by a function that returns a pandas or polars series, a `pd.Categorical` or a NumPy array, such as `C(pd.cut(x, bins))` or `pd.cut(x, bins)`. They used to raise an `AttributeError` or a `TypeError`.
+
 **Other changes:**
 
 - [`tabmat.CategoricalMatrix`][tabmat.CategoricalMatrix] validates indices passed together with `categories` with NumPy's `min` and `max` instead of Python's built-in functions, which makes construction faster for large inputs.

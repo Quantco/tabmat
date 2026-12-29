@@ -72,7 +72,25 @@ class TabmatMaterializer(FormulaMaterializer):
         if nw.dependencies.is_narwhals_series(values):
             if not values.dtype.is_numeric():
                 return True
+        elif isinstance(values, pd.Categorical):
+            # E.g. the result of pd.cut
+            return True
+        else:
+            series = nw.from_native(values, series_only=True, pass_through=True)
+            if isinstance(series, nw.Series) and series.dtype in (
+                nw.Categorical,
+                nw.Enum,
+                nw.String,
+            ):
+                return True
         return super()._is_categorical(values)
+
+    @override
+    def _check_for_nulls(self, name, values, na_action, drop_rows):
+        # Formulaic cannot find missing values in e.g. a pd.Categorical
+        if self._is_categorical(values):
+            values = _to_narwhals_series(values)
+        return super()._check_for_nulls(name, values, na_action, drop_rows)
 
     @override
     def _encode_constant(self, value, metadata, encoder_state, spec, drop_rows):
@@ -98,6 +116,7 @@ class TabmatMaterializer(FormulaMaterializer):
         self, values, metadata, encoder_state, spec, drop_rows, reduced_rank=False
     ):
         # We do not do any encoding here as it is handled by tabmat
+        values = _to_narwhals_series(values)
         if drop_rows:
             values = drop_nulls(values, indices=drop_rows)
         return encode_contrasts(
@@ -693,6 +712,7 @@ def _C(
         encoder_state: dict[str, Any],
         model_spec: ModelSpec,
     ):
+        values = _to_narwhals_series(values)
         if drop_rows:
             values = drop_nulls(values, indices=drop_rows)
         return encode_contrasts(
@@ -712,6 +732,24 @@ def _C(
         spans_intercept=spans_intercept,
         encoder=encoder,
     )
+
+
+def _to_narwhals_series(values: Any) -> nw.Series:
+    """Convert the values of a categorical factor to a narwhals series.
+
+    The columns of the data are narwhals series already, but functions used in a
+    formula can return other types. For example, `pd.cut` returns a
+    `pd.Categorical`, and NumPy functions return arrays.
+    """
+    if isinstance(values, FactorValues):
+        values = values.__wrapped__
+    series = nw.from_native(values, series_only=True, pass_through=True)
+    if not isinstance(series, nw.Series):
+        series = nw.from_native(pd.Series(values), series_only=True)
+    if series.name is None:
+        # Dropping rows needs a name
+        series = series.rename("values")
+    return series
 
 
 @stateful_transform
