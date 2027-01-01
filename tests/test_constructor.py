@@ -200,6 +200,24 @@ def test_names_polars(prefix_sep, drop_first):
     assert unique_terms == df.columns
 
 
+def test_from_df_cat_position_end_dense_and_sparse_levels():
+    rare = pd.Categorical(["a"] * 20 + ["b"])
+    df = pd.DataFrame(
+        {
+            "c1": rare,
+            "x": np.arange(1.0, 22.0),
+            "c2": pd.Categorical(["a", "b", "c", "d", "e", "f", "g"] * 3),
+            "c3": rare,
+        }
+    )
+
+    mat = tm.from_df(df, cat_position="end", categorical_format="{name}_{category}")
+
+    expected = pd.get_dummies(df, dtype=float)
+    assert mat.column_names == expected.columns.tolist()
+    np.testing.assert_array_equal(mat.toarray(), expected.to_numpy())
+
+
 def _members(mat):
     return mat.matrices if isinstance(mat, tm.SplitMatrix) else [mat]
 

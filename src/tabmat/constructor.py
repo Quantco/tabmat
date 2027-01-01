@@ -94,6 +94,7 @@ def from_df(
     nonzero_fill_cols: list[tuple[str, object]] = []
 
     mxcolidx = 0
+    mxcatidx = 0  # index within the categoricals if cat_position="end"
 
     for dfcolidx, colname in enumerate(df.columns):
         coldata = df[:, dfcolidx]
@@ -157,8 +158,9 @@ def from_df(
                     indices.append(mxcolidx + sparse_idx)
                     mxcolidx += len(dense_idx) + len(sparse_idx)
                 elif cat_position == "end":
-                    indices.append(dense_idx)
-                    indices.append(sparse_idx)
+                    indices.append(mxcatidx + dense_idx)
+                    indices.append(mxcatidx + sparse_idx)
+                    mxcatidx += len(dense_idx) + len(sparse_idx)
 
             else:
                 matrices.append(cat)
@@ -167,7 +169,8 @@ def from_df(
                     indices.append(mxcolidx + np.arange(cat.shape[1]))
                     mxcolidx += cat.shape[1]
                 elif cat_position == "end":
-                    indices.append(np.arange(cat.shape[1]))
+                    indices.append(mxcatidx + np.arange(cat.shape[1]))
+                    mxcatidx += cat.shape[1]
         elif isinstance(coldata.dtype, nw.Boolean):
             if (coldata != False).mean() <= sparse_threshold:  # noqa E712
                 sparse_dfidx.append(dfcolidx)
@@ -335,14 +338,10 @@ def from_pandas(
 
 
 def _reindex_cat(indices: list[np.ndarray], is_cat: list[bool], mxcolidx: int):
-    new_indices = []
-    for mat_indices, is_cat_ in zip(indices, is_cat):
-        if is_cat_:
-            new_indices.append(np.asarray(mat_indices) + mxcolidx)
-            mxcolidx = mxcolidx + len(mat_indices)
-        else:
-            new_indices.append(mat_indices)
-    return new_indices
+    return [
+        np.asarray(mat_indices) + mxcolidx if is_cat_ else mat_indices
+        for mat_indices, is_cat_ in zip(indices, is_cat)
+    ]
 
 
 def from_csc(mat: sps.csc_matrix, threshold=0.1, column_names=None, term_names=None):
