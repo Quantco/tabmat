@@ -164,7 +164,6 @@ def test_sandwich_sparse_dense(X: np.ndarray, Acols, Bcols):
     np.testing.assert_allclose(result, expected)
 
 
-# TODO: ensure cols are in order
 @pytest.mark.parametrize(
     "mat",
     [
@@ -176,7 +175,7 @@ def test_sandwich_sparse_dense(X: np.ndarray, Acols, Bcols):
 )
 @pytest.mark.parametrize(
     "cols",
-    [None, [0], [1, 2, 3], [1, 5]],
+    [None, [0], [1, 2, 3], [1, 5], [12, 1, 5, 0], list(range(16, -1, -1))],
 )
 def test_sandwich(mat: tm.SplitMatrix, cols):
     for _ in range(10):
@@ -196,7 +195,10 @@ def test_sandwich(mat: tm.SplitMatrix, cols):
         split_with_cat_64(True),
     ],
 )
-@pytest.mark.parametrize("cols", [None, [0], [1, 2, 3], [1, 5]])
+@pytest.mark.parametrize(
+    "cols",
+    [None, [0], [1, 2, 3], [1, 5], [12, 1, 5, 0], list(range(16, -1, -1))],
+)
 def test_split_col_subsets(mat: tm.SplitMatrix, cols):
     subset_cols_indices, subset_cols, n_cols = mat._split_col_subsets(cols)
     n_cols_correct = mat.shape[1] if cols is None else len(cols)
@@ -222,6 +224,30 @@ def test_split_col_subsets(mat: tm.SplitMatrix, cols):
         else:
             assert subset_cols[i] is None
             assert (mat.indices[i] == subset_cols_indices[i]).all()
+
+
+@pytest.mark.parametrize("cols", [[12, 1, 5, 0], list(range(16, -1, -1))])
+def test_matvec_unsorted_cols(cols):
+    mat = split_with_cat(False)
+    dense = mat.toarray()
+    rng = np.random.default_rng(0)
+    v = rng.random(mat.shape[1])
+    w = rng.random(mat.shape[0])
+
+    expected = dense[:, cols] @ v[cols]
+    np.testing.assert_allclose(mat.matvec(v, cols=cols), expected)
+    out = np.ones(mat.shape[0])
+    mat.matvec(v, cols=cols, out=out)
+    np.testing.assert_allclose(out, 1 + expected)
+
+    expected = dense[:, cols].T @ w
+    np.testing.assert_allclose(mat.transpose_matvec(w, cols=cols), expected)
+    # `out` has one entry per column of the matrix, not per entry of `cols`
+    out = np.ones(mat.shape[1])
+    mat.transpose_matvec(w, cols=cols, out=out)
+    expected_out = np.ones(mat.shape[1])
+    expected_out[cols] += expected
+    np.testing.assert_allclose(out, expected_out)
 
 
 def random_split_matrix(seed=0, n_rows=10, n_cols_per=3, missing=False):

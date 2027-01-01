@@ -10,6 +10,10 @@ https://semver.org/spec/v2.0.0.html. The most important bits are:
 
 ## 4.3.3 - unreleased
 
+**Bug fix:**
+
+- [`tabmat.SplitMatrix.matvec`][tabmat.SplitMatrix.matvec], [`transpose_matvec`][tabmat.SplitMatrix.transpose_matvec] and [`sandwich`][tabmat.SplitMatrix.sandwich], and the same methods of a [`tabmat.StandardizedMatrix`][tabmat.StandardizedMatrix] with a split matrix, now return correct results if `cols` is not in increasing order ([#92](https://github.com/Quantco/tabmat/issues/92)). They used to return zeros for some columns without an error.
+
 **Other changes:**
 
 - [`tabmat.CategoricalMatrix`][tabmat.CategoricalMatrix] validates indices passed together with `categories` with NumPy's `min` and `max` instead of Python's built-in functions, which makes construction faster for large inputs.
