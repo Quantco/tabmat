@@ -10,6 +10,10 @@ https://semver.org/spec/v2.0.0.html. The most important bits are:
 
 ## 4.3.3 - unreleased
 
+**Bug fix:**
+
+- [`tabmat.SparseMatrix.transpose_matvec`][tabmat.SparseMatrix.transpose_matvec], [`tabmat.SparseMatrix.sandwich`][tabmat.SparseMatrix.sandwich] and [`tabmat.CategoricalMatrix.sandwich`][tabmat.CategoricalMatrix.sandwich] now respect the order of `cols`. The first and the last returned values in the original column order if `cols` listed all columns in a different order. `SparseMatrix.sandwich` returned a non-symmetric matrix if `cols` was not increasing.
+
 **Other changes:**
 
 - [`tabmat.CategoricalMatrix`][tabmat.CategoricalMatrix] validates indices passed together with `categories` with NumPy's `min` and `max` instead of Python's built-in functions, which makes construction faster for large inputs.

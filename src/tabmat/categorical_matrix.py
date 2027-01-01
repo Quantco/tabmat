@@ -651,7 +651,7 @@ class CategoricalMatrix(MatrixBase):
                 self.indices, d, rows, d.dtype, self.shape[1]
             )
 
-        if cols is not None and len(cols) < self.shape[1]:
+        if cols is not None:
             res_diag = res_diag[cols]
         return sps.diags(res_diag)
 

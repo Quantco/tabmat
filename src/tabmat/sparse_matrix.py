@@ -196,7 +196,16 @@ class SparseMatrix(MatrixBase):
         d = prepare_vector(d)
         check_sandwich_compatible(self, d)
         rows, cols = setup_restrictions(self.shape, rows, cols, dtype=self.idx_dtype)
-        return sparse_sandwich(self, self.array_csr, d, rows, cols)
+        if np.all(cols[1:] >= cols[:-1]):
+            return sparse_sandwich(self, self.array_csr, d, rows, cols)
+
+        # The kernel mirrors one triangle, so it needs increasing columns.
+        order = np.argsort(cols)
+        out = np.empty((len(cols), len(cols)), dtype=self.dtype)
+        out[np.ix_(order, order)] = sparse_sandwich(
+            self, self.array_csr, d, rows, cols[order]
+        )
+        return out
 
     def _cross_sandwich(
         self,
@@ -266,7 +275,9 @@ class SparseMatrix(MatrixBase):
         check_matvec_dimensions(self, vec, transpose)
 
         unrestricted_rows = rows is None or len(rows) == self.shape[0]
-        unrestricted_cols = cols is None or len(cols) == self.shape[1]
+        unrestricted_cols = cols is None or np.array_equal(
+            cols, np.arange(self.shape[1])
+        )
         if unrestricted_rows and unrestricted_cols and vec.ndim == 1:
             if transpose:
                 return csc_rmatvec_unrestricted(self.array_csc, vec, out, self.indices)
