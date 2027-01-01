@@ -10,6 +10,10 @@ https://semver.org/spec/v2.0.0.html. The most important bits are:
 
 ## 4.3.3 - unreleased
 
+**Bug fix:**
+
+- [`tabmat.CategoricalMatrix.astype`][tabmat.CategoricalMatrix.astype] now returns a new matrix and leaves the original untouched ([#571](https://github.com/Quantco/tabmat/issues/571)). It used to change the dtype of the original matrix in place and return it, even with `copy=True`, so casting a [`tabmat.SplitMatrix`][tabmat.SplitMatrix] also changed the dtype of the categorical components of the original. With `copy=False`, the indices are shared with the original matrix.
+
 **Other changes:**
 
 - [`tabmat.CategoricalMatrix`][tabmat.CategoricalMatrix] validates indices passed together with `categories` with NumPy's `min` and `max` instead of Python's built-in functions, which makes construction faster for large inputs.

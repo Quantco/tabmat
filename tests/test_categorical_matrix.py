@@ -9,7 +9,7 @@ import pyarrow
 import pytest
 import scipy.sparse as sps
 
-from tabmat import SparseMatrix
+from tabmat import DenseMatrix, SparseMatrix, SplitMatrix
 from tabmat.categorical_matrix import CategoricalMatrix, _extract_codes_and_categories
 
 
@@ -371,3 +371,39 @@ def test_vector_buffer_properties(drop_first, dtype, transform, restrict):
         cat.sandwich(transform(vec_n), rows=rows, cols=cols).toarray(),
         cat.sandwich(vec_n, rows=rows, cols=cols).toarray(),
     )
+
+
+@pytest.mark.parametrize("copy", [True, False])
+def test_astype_does_not_modify_original(copy):
+    cat = CategoricalMatrix(np.array([0, 1, 2, 1]))
+    cat32 = cat.astype(np.float32, copy=copy)
+
+    assert cat.dtype == np.float64
+    assert cat32.dtype == np.float32
+    assert cat32 is not cat
+    assert cat32.shape == cat.shape
+    assert (cat32.indices == cat.indices).all()
+    assert (cat32.indices is cat.indices) != copy
+    np.testing.assert_array_equal(cat32.toarray(), cat.toarray())
+    # The original still works with float64 vectors.
+    cat.sandwich(np.ones(4))
+    cat32.sandwich(np.ones(4, dtype=np.float32))
+
+
+def test_astype_copy_owns_its_categories():
+    cat = CategoricalMatrix(np.array([0, 1, 2, 1]))
+    cat32 = cat.astype(np.float32)
+
+    assert cat32.categories is not cat.categories
+    cat32.categories[0] = 99
+    assert cat.categories[0] == 0
+
+
+def test_split_matrix_astype_does_not_modify_original():
+    cat = CategoricalMatrix(np.array([0, 1, 2, 1]))
+    split = SplitMatrix([DenseMatrix(np.ones((4, 1))), cat])
+    split32 = split.astype(np.float32)
+
+    assert [m.dtype for m in split.matrices] == [np.float64, np.float64]
+    assert [m.dtype for m in split32.matrices] == [np.float32, np.float32]
+    split.transpose_matvec(np.ones(4))
