@@ -10,6 +10,10 @@ https://semver.org/spec/v2.0.0.html. The most important bits are:
 
 ## 4.3.3 - unreleased
 
+**Bug fix:**
+
+- Column and term names are no longer lost by [`tabmat.SparseMatrix.astype`][tabmat.SparseMatrix.astype], by `tabmat.hstack` for only dense or only sparse matrices, by [`tabmat.StandardizedMatrix.multiply`][tabmat.StandardizedMatrix.multiply] and by [`tabmat.CategoricalMatrix.multiply`][tabmat.CategoricalMatrix.multiply] with `drop_first=True` or missing values. Selecting rows of a [`tabmat.CategoricalMatrix`][tabmat.CategoricalMatrix] now keeps its `term_name` and `cat_missing_name`.
+
 **Other changes:**
 
 - [`tabmat.CategoricalMatrix`][tabmat.CategoricalMatrix] validates indices passed together with `categories` with NumPy's `min` and `max` instead of Python's built-in functions, which makes construction faster for large inputs.

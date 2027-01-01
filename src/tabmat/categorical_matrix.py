@@ -757,8 +757,10 @@ class CategoricalMatrix(MatrixBase):
                 drop_first=self.drop_first,
                 dtype=self.dtype,
                 column_name=self._colname,
+                term_name=self._term,
                 column_name_format=self._colname_format,
                 cat_missing_method=self._missing_method,
+                cat_missing_name=self._missing_category,
             )
         else:
             # return a SparseMatrix if we subset columns
@@ -901,7 +903,9 @@ class CategoricalMatrix(MatrixBase):
                         drop_first=self.drop_first,
                     ),
                     shape=self.shape,
-                )
+                ),
+                column_names=self.column_names,
+                term_names=self.term_names,
             )
 
         return SparseMatrix(

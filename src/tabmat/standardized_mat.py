@@ -340,7 +340,11 @@ class StandardizedMatrix:
         require a lot more memory. This assumes that `other` is a vector of
         size `self.shape[0]`.
         """
-        return DenseMatrix(self.toarray()).multiply(other)
+        return DenseMatrix(
+            self.toarray(),
+            column_names=self.column_names,
+            term_names=self.term_names,
+        ).multiply(other)
 
     def toarray(self) -> np.ndarray:
         """Return array representation of matrix."""

@@ -338,7 +338,11 @@ class SparseMatrix(MatrixBase):
 
     def astype(self, dtype, order="K", casting="unsafe", copy=True):
         """Return SparseMatrix cast to new type."""
-        return type(self)(self._array.astype(dtype, casting, copy))
+        return type(self)(
+            self._array.astype(dtype, casting, copy),
+            column_names=self.column_names,
+            term_names=self.term_names,
+        )
 
     def multiply(self, other):
         """Element-wise multiplication.
